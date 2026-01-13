@@ -1,0 +1,338 @@
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session
+
+from assistant_loskutov.api.schemas import BitrixEventOut
+from assistant_loskutov.bitrix.crm_activity import (
+    compute_activity_external_id,
+    extract_activity_owner,
+    extract_activity_text,
+    extract_crm_activity_id,
+    is_crm_activity_event,
+    is_openlines_activity,
+)
+from assistant_loskutov.bitrix.events import BitrixEventParseError, normalize_bitrix_event, parse_request_body
+from assistant_loskutov.bitrix.openlines import resolve_crm_entity_from_openlines
+from assistant_loskutov.bitrix.service import BitrixService
+from assistant_loskutov.core.deps import get_bitrix_service, get_kb_service, get_llm_service
+from assistant_loskutov.core.settings import get_settings
+from assistant_loskutov.db.models import Conversation, Message
+from assistant_loskutov.db.session import get_db_session
+from assistant_loskutov.dialog.handoff import detect_handoff_reason
+from assistant_loskutov.dialog.lead_stage import compute_lead_stage_name
+from assistant_loskutov.dialog.orchestrator import DialogOrchestrator
+from assistant_loskutov.dialog.priority import compute_priority
+from assistant_loskutov.kb.service import KnowledgeBaseService
+from assistant_loskutov.llm.openai_service import OpenAIService
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+@router.get("/health")
+def health() -> dict[str, str]:
+    settings = get_settings()
+    return {
+        "status": "ok",
+        "kb_configured": "yes" if bool(settings.kb_spreadsheet_id) else "no",
+        "llm_configured": "yes" if bool(settings.openai_api_key) else "no",
+        "llm_model": settings.openai_model,
+    }
+
+
+@router.post("/bitrix/events", response_model=BitrixEventOut)
+async def bitrix_events(
+    request: Request,
+    db: Session = Depends(get_db_session),
+    kb_service: KnowledgeBaseService | None = Depends(get_kb_service),
+    llm_service: OpenAIService | None = Depends(get_llm_service),
+    bitrix_service: BitrixService | None = Depends(get_bitrix_service),
+) -> BitrixEventOut:
+    settings = get_settings()
+    try:
+        payload = parse_request_body(request.headers.get("content-type"), await request.body())
+    except BitrixEventParseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    crm_entity_type: str | None = None
+    crm_entity_id: str | None = None
+    db_error: str | None = None
+
+    if is_crm_activity_event(payload):
+        if bitrix_service is None:
+            return BitrixEventOut(status="ok", bitrix_error="Bitrix is not configured (BITRIX_WEBHOOK_URL is empty)")
+
+        activity_id = extract_crm_activity_id(payload)
+        if not activity_id:
+            raise HTTPException(status_code=400, detail="Missing CRM activity ID in event payload")
+
+        try:
+            activity_response = bitrix_service.call("crm.activity.get", {"id": activity_id})
+        except Exception as exc:  # noqa: BLE001
+            return BitrixEventOut(status="ok", bitrix_error=str(exc))
+
+        activity = activity_response.get("result")
+        if not isinstance(activity, dict):
+            return BitrixEventOut(status="ok", bitrix_error="Unexpected crm.activity.get response: missing result")
+
+        if not is_openlines_activity(activity):
+            return BitrixEventOut(status="ok")
+
+        owner_type_id, owner_id = extract_activity_owner(activity)
+        if owner_type_id != "1" or not owner_id:
+            return BitrixEventOut(status="ok")
+
+        incoming_text = extract_activity_text(activity)
+        if not incoming_text:
+            return BitrixEventOut(status="ok")
+
+        external_message_id = compute_activity_external_id(activity, activity_id)
+        event = normalize_bitrix_event(
+            {
+                "openline_chat_id": f"lead-{owner_id}",
+                "text": incoming_text,
+                "external_message_id": external_message_id,
+                "lead_id": owner_id,
+                "source": "bitrix_crm_activity",
+            }
+        )
+        crm_entity_type = "lead"
+        crm_entity_id = owner_id
+    else:
+        event = normalize_bitrix_event(payload)
+        resolved = resolve_crm_entity_from_openlines(
+            payload,
+            bitrix_service=bitrix_service,
+            timeout_seconds=settings.bitrix_timeout_seconds,
+        )
+        if resolved:
+            crm_entity_type = resolved.entity_type
+            crm_entity_id = resolved.entity_id
+        if event.lead_id:
+            crm_entity_type = crm_entity_type or "lead"
+            crm_entity_id = crm_entity_id or event.lead_id
+
+    draft = None
+    conversation = None
+    inbound_message = None
+    draft_message = None
+    handoff_reason = None
+    previous_state: str | None = None
+
+    try:
+        if event.external_message_id:
+            existing = db.scalar(
+                select(Message.id).where(Message.external_message_id == event.external_message_id).limit(1)
+            )
+            if existing is not None:
+                return BitrixEventOut(status="ok", duplicate=True)
+
+        conversation = db.scalar(
+            select(Conversation).where(Conversation.openline_chat_id == event.openline_chat_id).limit(1)
+        )
+        lead_id_for_conversation = event.lead_id
+        if crm_entity_type == "lead" and crm_entity_id:
+            lead_id_for_conversation = crm_entity_id
+
+        if conversation is None:
+            conversation = Conversation(
+                openline_chat_id=event.openline_chat_id,
+                lead_id=lead_id_for_conversation,
+                source=event.source,
+            )
+            db.add(conversation)
+            db.flush()
+        else:
+            if lead_id_for_conversation and conversation.lead_id != lead_id_for_conversation:
+                conversation.lead_id = lead_id_for_conversation
+            if event.source and conversation.source != event.source:
+                conversation.source = event.source
+
+        previous_state = conversation.state
+        conversation.last_client_message_at = datetime.now(UTC)
+
+        history_rows = db.execute(
+            select(Message.direction, Message.text)
+            .where(Message.conversation_id == conversation.id)
+            .order_by(Message.created_at.desc())
+            .limit(12)
+        ).all()
+        history: list[tuple[str, str]] = [(row[0], row[1]) for row in reversed(history_rows)]
+
+        inbound_message = Message(
+            conversation_id=conversation.id,
+            direction="in",
+            external_message_id=event.external_message_id,
+            text=event.text,
+        )
+        db.add(inbound_message)
+
+        base_meta = dict(conversation.meta or {})
+        if crm_entity_type and crm_entity_id:
+            base_meta["crm_entity_type"] = crm_entity_type
+            base_meta["crm_entity_id"] = crm_entity_id
+
+        orchestrator = DialogOrchestrator(kb_service=kb_service, llm_service=llm_service)
+        draft = orchestrator.generate_draft(
+            event.text,
+            current_state=conversation.state,
+            meta=base_meta,
+            source=event.source or conversation.source,
+            history=history,
+        )
+        conversation.state = draft.stored_state
+        conversation.meta = draft.meta
+
+        handoff_reason = detect_handoff_reason(event.text)
+        conversation.need_human = handoff_reason is not None
+        conversation.priority = compute_priority(event.text, meta=draft.meta)
+        if conversation.first_draft_reply_at is None:
+            conversation.first_draft_reply_at = datetime.now(UTC)
+
+        draft_message = Message(
+            conversation_id=conversation.id,
+            direction="out_draft",
+            text=draft.draft_text,
+        )
+        db.add(draft_message)
+
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return BitrixEventOut(status="ok", duplicate=True)
+    except OperationalError as exc:
+        db_error = str(exc)
+        previous_state = "NEW"
+        draft = DialogOrchestrator(kb_service=kb_service, llm_service=llm_service).generate_draft(
+            event.text,
+            current_state="NEW",
+            meta={"crm_entity_type": crm_entity_type, "crm_entity_id": crm_entity_id},
+            source=event.source,
+        )
+        handoff_reason = detect_handoff_reason(event.text)
+
+    bitrix_comment_id: str | int | None = None
+    bitrix_error: str | None = None
+    lead_updated = False
+
+    entity_type = crm_entity_type or ("lead" if (conversation and conversation.lead_id) else None)
+    entity_id = crm_entity_id or (conversation.lead_id if conversation else None)
+    if bitrix_service and entity_type and entity_id and draft is not None:
+        state = conversation.state if conversation else draft.stored_state
+        priority = conversation.priority if conversation else compute_priority(event.text, meta=draft.meta)
+        comment_lines: list[str] = [
+            f"🤖 Draft-ответ (state={state}, priority={priority or '-'}):",
+            draft.draft_text,
+        ]
+        if handoff_reason:
+            comment_lines.append(f"\n⚠️ Нужен менеджер: {handoff_reason}")
+        comment_text = "\n\n".join(line for line in comment_lines if line.strip())
+
+        try:
+            bitrix_comment_id = bitrix_service.add_timeline_comment(
+                entity_type=entity_type,
+                entity_id=entity_id,
+                comment=comment_text,
+                hidden=settings.bitrix_draft_comment_hidden,
+            )
+        except Exception as exc:  # noqa: BLE001
+            bitrix_error = str(exc)
+
+        if entity_type == "lead":
+            field_map: dict[str, str] = {
+                "state": settings.bitrix_lead_field_state,
+                "exam_type": settings.bitrix_lead_field_exam_type,
+                "subject": settings.bitrix_lead_field_subject,
+                "role": settings.bitrix_lead_field_role,
+                "need_human": settings.bitrix_lead_field_need_human,
+                "priority": settings.bitrix_lead_field_priority,
+            }
+            meta = (conversation.meta if conversation else draft.meta) if draft is not None else {}
+            update_fields: dict[str, object] = {}
+            if field_map["state"]:
+                update_fields[field_map["state"]] = state
+            if field_map["exam_type"]:
+                update_fields[field_map["exam_type"]] = meta.get("exam_type")
+            if field_map["subject"]:
+                update_fields[field_map["subject"]] = meta.get("subject")
+            if field_map["role"]:
+                update_fields[field_map["role"]] = meta.get("role")
+            if field_map["need_human"]:
+                update_fields[field_map["need_human"]] = "Y" if handoff_reason is not None else "N"
+            if field_map["priority"]:
+                update_fields[field_map["priority"]] = priority
+
+            if bitrix_error is None:
+                try:
+                    stage_name = compute_lead_stage_name(event.text, meta=meta, current_state=previous_state)
+                    stage_id = bitrix_service.resolve_lead_status_id_by_name(stage_name)
+                    if stage_id:
+                        update_fields["STATUS_ID"] = stage_id
+                    else:
+                        logger.warning("Bitrix lead status not found by name: %s", stage_name)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Failed to resolve Bitrix lead status")
+
+            if update_fields and bitrix_error is None:
+                try:
+                    bitrix_service.update_lead_fields(lead_id=entity_id, fields=update_fields)
+                    lead_updated = True
+                except Exception as exc:  # noqa: BLE001
+                    bitrix_error = str(exc)
+
+    if bitrix_service and bitrix_comment_id is None and bitrix_error is None:
+        if entity_type is None or entity_id is None:
+            bitrix_error = (
+                "Cannot publish draft: failed to resolve CRM entity (lead/deal) for this message. "
+                "Ensure BITRIX_WEBHOOK_URL has `imopenlines` scope (so we can call imopenlines.dialog.get), "
+                "or that the event payload includes auth[access_token]."
+            )
+        elif draft is None:
+            bitrix_error = "Cannot publish draft: draft generation failed unexpectedly."
+
+    if db_error and not bitrix_error:
+        bitrix_error = f"DB error: {db_error}"
+    elif db_error and bitrix_error:
+        bitrix_error = f"{bitrix_error}; DB error: {db_error}"
+
+    return BitrixEventOut(
+        status="ok",
+        conversation_id=conversation.id if conversation else None,
+        message_id=inbound_message.id if inbound_message else None,
+        draft_message_id=draft_message.id if draft_message else None,
+        draft_text=draft.draft_text if draft else None,
+        state=conversation.state if conversation else (draft.stored_state if draft else None),
+        llm_used=draft.llm_used if draft else False,
+        llm_error=draft.llm_error if draft else None,
+        kb_tariffs_count=len(kb_service.get_snapshot().tariffs) if kb_service else None,
+        kb_prices_count=len(kb_service.get_snapshot().prices) if kb_service else None,
+        kb_vk_links_count=len(kb_service.get_snapshot().vk_links) if kb_service else None,
+        bitrix_comment_id=str(bitrix_comment_id) if bitrix_comment_id is not None else None,
+        bitrix_published=bitrix_comment_id is not None and bitrix_error is None,
+        bitrix_error=bitrix_error,
+        bitrix_lead_updated=lead_updated,
+    )
+
+
+@router.post("/events/bind", response_model=BitrixEventOut, include_in_schema=False)
+async def bitrix_events_bind_alias(
+    request: Request,
+    db: Session = Depends(get_db_session),
+    kb_service: KnowledgeBaseService | None = Depends(get_kb_service),
+    llm_service: OpenAIService | None = Depends(get_llm_service),
+    bitrix_service: BitrixService | None = Depends(get_bitrix_service),
+) -> BitrixEventOut:
+    return await bitrix_events(
+        request=request,
+        db=db,
+        kb_service=kb_service,
+        llm_service=llm_service,
+        bitrix_service=bitrix_service,
+    )

@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import httpx
+
+
+class BitrixService:
+    def __init__(
+        self,
+        webhook_url: str,
+        *,
+        timeout_seconds: float = 10.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self.webhook_url = webhook_url
+        self.timeout_seconds = timeout_seconds
+        self._client = client
+        self._lead_status_by_name_cache: dict[str, str] | None = None
+        self._lead_status_by_name_cache_expires_at: float = 0.0
+
+    def _method_url(self, method: str) -> str:
+        base = self.webhook_url.rstrip("/") + "/"
+        suffix = "" if method.endswith(".json") else ".json"
+        return f"{base}{method}{suffix}"
+
+    def call(self, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        url = self._method_url(method)
+        if self._client is None:
+            with httpx.Client(timeout=self.timeout_seconds) as client:
+                response = client.post(url, data=payload or {})
+                response.raise_for_status()
+                data = response.json()
+        else:
+            response = self._client.post(url, data=payload or {})
+            response.raise_for_status()
+            data = response.json()
+
+        if isinstance(data, dict) and data.get("error"):
+            raise RuntimeError(f"Bitrix error: {data.get('error_description') or data.get('error')}")
+
+        return data
+
+    @staticmethod
+    def _flatten_fields(prefix: str, fields: dict[str, Any]) -> dict[str, Any]:
+        flattened: dict[str, Any] = {}
+        for key, value in fields.items():
+            if value is None:
+                continue
+            flattened[f"{prefix}[{key}]"] = value
+        return flattened
+
+    def add_timeline_comment(
+        self,
+        *,
+        entity_type: str,
+        entity_id: str,
+        comment: str,
+        hidden: bool = True,
+    ) -> str | int:
+        fields: dict[str, Any] = {
+            "ENTITY_TYPE": entity_type,
+            "ENTITY_ID": entity_id,
+            "COMMENT": comment,
+        }
+        if hidden:
+            fields["IS_HIDDEN"] = "Y"
+        data = self.call("crm.timeline.comment.add", self._flatten_fields("fields", fields))
+        result = data.get("result")
+        if result is None:
+            raise RuntimeError("Bitrix error: crm.timeline.comment.add returned empty result")
+        return result
+
+    def add_lead_timeline_comment(
+        self,
+        *,
+        lead_id: str,
+        comment: str,
+        hidden: bool = True,
+    ) -> str | int:
+        return self.add_timeline_comment(entity_type="lead", entity_id=lead_id, comment=comment, hidden=hidden)
+
+    def update_lead_fields(self, *, lead_id: str, fields: dict[str, Any]) -> None:
+        payload: dict[str, Any] = {"id": lead_id}
+        payload.update(self._flatten_fields("fields", fields))
+        self.call("crm.lead.update", payload)
+
+    @staticmethod
+    def _normalize_status_name(name: str) -> str:
+        return " ".join(name.strip().lower().split())
+
+    def _fetch_lead_status_by_name(self) -> dict[str, str]:
+        data = self.call("crm.status.list", {"filter[ENTITY_ID]": "STATUS"})
+        result = data.get("result")
+        if not isinstance(result, list):
+            raise RuntimeError("Bitrix error: crm.status.list returned unexpected result")
+
+        mapping: dict[str, str] = {}
+        for item in result:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("NAME")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            status_id = item.get("STATUS_ID") or item.get("ID")
+            if not isinstance(status_id, str) or not status_id.strip():
+                continue
+            key = self._normalize_status_name(name)
+            mapping.setdefault(key, status_id)
+
+        return mapping
+
+    def resolve_lead_status_id_by_name(self, name: str, *, cache_ttl_seconds: float = 300.0) -> str | None:
+        if not name.strip():
+            return None
+
+        now = time.monotonic()
+        if self._lead_status_by_name_cache is None or now >= self._lead_status_by_name_cache_expires_at:
+            self._lead_status_by_name_cache = self._fetch_lead_status_by_name()
+            self._lead_status_by_name_cache_expires_at = now + cache_ttl_seconds
+
+        return self._lead_status_by_name_cache.get(self._normalize_status_name(name))

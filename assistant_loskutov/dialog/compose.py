@@ -1,0 +1,421 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from assistant_loskutov.kb.models import KnowledgeBaseSnapshot, Tariff
+
+
+def _normalize_value(value: str) -> str:
+    return value.strip().lower()
+
+
+def _tariff_matches(tariff: Tariff, *, subject: str | None, exam_type: str | None) -> bool:
+    if subject:
+        subject_norm = _normalize_value(subject)
+        if tariff.subject and _normalize_value(tariff.subject) != subject_norm:
+            return False
+        if not tariff.subject and subject_norm not in _normalize_value(tariff.kind):
+            return False
+
+    if exam_type:
+        exam_norm = _normalize_value(exam_type)
+        if tariff.exam_type and _normalize_value(tariff.exam_type) != exam_norm:
+            return False
+
+    return True
+
+
+def _format_tariffs(
+    kb: KnowledgeBaseSnapshot,
+    *,
+    subject: str | None = None,
+    exam_type: str | None = None,
+    limit: int = 3,
+) -> str | None:
+    if not kb.tariffs:
+        return None
+
+    relevant = [t for t in kb.tariffs if _tariff_matches(t, subject=subject, exam_type=exam_type)]
+    if relevant:
+        selected = relevant[:limit]
+    else:
+        if subject or exam_type:
+            return None
+        selected = kb.tariffs[:limit]
+
+    lines: list[str] = []
+    for tariff in selected:
+        title = tariff.kind
+        if tariff.exam_type and tariff.subject:
+            title = f"{tariff.exam_type} — {tariff.subject}"
+        elif tariff.subject:
+            title = tariff.subject
+
+        parts: list[str] = [title]
+        if tariff.price_per_lesson:
+            price = tariff.price_per_lesson.strip()
+            lowered = price.lower()
+            suffix = "" if any(token in lowered for token in ["урок", "час", "/"]) else " за урок"
+            parts.append(f"{price}{suffix}".strip())
+        if tariff.price_per_month:
+            price = tariff.price_per_month.strip()
+            lowered = price.lower()
+            suffix = "" if any(token in lowered for token in ["мес", "месяц", "/"]) else " за месяц"
+            parts.append(f"{price}{suffix}".strip())
+        line = " — ".join([parts[0], ", ".join(parts[1:])]) if len(parts) > 1 else parts[0]
+        lines.append(line)
+    return "Стоимость:\n" + "\n".join(f"- {line}" for line in lines)
+
+
+def _format_schedule(kb: KnowledgeBaseSnapshot, *, subject: str | None = None, limit: int = 5) -> str | None:
+    if not kb.schedule:
+        return None
+
+    items = kb.schedule
+    if subject:
+        subject_norm = _normalize_value(subject)
+        filtered = [
+            item
+            for item in items
+            if item.subject and _normalize_value(item.subject) == subject_norm
+        ]
+        if filtered:
+            items = filtered
+        else:
+            return None
+
+    lines: list[str] = []
+    for item in items[:limit]:
+        chunks = [chunk for chunk in [item.subject, item.day_of_week, item.time, item.lesson_format] if chunk]
+        if chunks:
+            lines.append(" — ".join(chunks))
+    if not lines:
+        return None
+    return "Расписание:\n" + "\n".join(f"- {line}" for line in lines)
+
+
+def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) -> str | None:
+    if not kb.schedule or not subject:
+        return None
+
+    subject_norm = _normalize_value(subject)
+    seen: set[str] = set()
+    slots: list[str] = []
+    for item in kb.schedule:
+        if not item.subject or not item.time:
+            continue
+        item_subject = _normalize_value(item.subject)
+        if item_subject != subject_norm and subject_norm not in item_subject and item_subject not in subject_norm:
+            continue
+        value = item.time.strip()
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        slots.append(value)
+
+    if not slots:
+        return None
+    return " / ".join(slots)
+
+
+def _subject_aliases(subject: str) -> set[str]:
+    normalized = _normalize_key(subject)
+    if normalized in {"история", "обществознание"}:
+        return {"история", "обществознание", "общага", "общество"}
+    return {normalized}
+
+
+def _find_price_text(
+    kb: KnowledgeBaseSnapshot,
+    *,
+    subject: str | None,
+    exam_type: str | None,
+    lesson_format: str | None,
+) -> str | None:
+    if not kb.prices:
+        return None
+
+    candidates = kb.prices
+
+    if exam_type:
+        exam_norm = _normalize_key(exam_type)
+        candidates = [
+            row
+            for row in candidates
+            if (row.exam_type and _normalize_key(row.exam_type) == exam_norm)
+            or exam_norm in _normalize_key(row.raw_subject)
+        ]
+
+    if subject:
+        aliases = _subject_aliases(subject)
+        candidates = [
+            row
+            for row in candidates
+            if any(alias in _normalize_key(row.raw_subject) for alias in aliases)
+        ]
+
+    if not candidates:
+        return None
+
+    wants_individual = bool(lesson_format and _normalize_key(lesson_format).startswith("инд"))
+    if wants_individual:
+        individual = [row for row in candidates if "инд" in _normalize_key(row.raw_subject)]
+        if individual:
+            candidates = individual
+    else:
+        non_individual = [row for row in candidates if "инд" not in _normalize_key(row.raw_subject)]
+        if non_individual:
+            candidates = non_individual
+
+    selected = candidates[0].price_text.strip()
+    return selected or None
+
+
+def _pick_vk_url(kb: KnowledgeBaseSnapshot, subject: str | None) -> str:
+    if subject:
+        subject_key = _normalize_key(subject)
+        if subject_key in kb.vk_links:
+            return kb.vk_links[subject_key]
+        for key, url in kb.vk_links.items():
+            if subject_key in key or key in subject_key:
+                return url
+    generic = kb.links.get("вк") or kb.links.get("vk")
+    if generic:
+        return generic
+    if kb.vk_links:
+        return next(iter(kb.vk_links.values()))
+    return "https://vk.com/"
+
+
+def select_price_text(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str | None:
+    subject_value = meta.get("subject")
+    exam_type_value = meta.get("exam_type")
+    lesson_format_value = meta.get("lesson_format")
+
+    subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
+    exam_type = exam_type_value if isinstance(exam_type_value, str) and exam_type_value.strip() else None
+    lesson_format = lesson_format_value if isinstance(lesson_format_value, str) and lesson_format_value.strip() else None
+
+    return _find_price_text(kb, subject=subject, exam_type=exam_type, lesson_format=lesson_format)
+
+
+def select_trial_slots(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str | None:
+    subject_value = meta.get("subject")
+    subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
+    return _trial_slots_for_subject(kb, subject=subject)
+
+
+def select_vk_url(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str:
+    subject_value = meta.get("subject")
+    subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
+    return _pick_vk_url(kb, subject)
+
+
+_RE_PLACEHOLDER = re.compile(r"{([a-zA-Z0-9_]+)}")
+
+
+def _render_template(template: str, context: dict[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        return context.get(key, "")
+
+    return _RE_PLACEHOLDER.sub(replace, template).strip()
+
+
+def _normalize_key(value: str) -> str:
+    return value.strip().lower()
+
+
+def _pick_template(
+    kb: KnowledgeBaseSnapshot,
+    *,
+    source: str | None,
+    scenario_candidates: list[str],
+) -> str | None:
+    if not source:
+        return None
+    source_key = _normalize_key(source)
+    source_templates = kb.templates.get(source_key, {})
+    for scenario in scenario_candidates:
+        template = source_templates.get(_normalize_key(scenario))
+        if template and template.strip():
+            return template.strip()
+    return None
+
+
+def _tokenize(text: str) -> list[str]:
+    return [token for token in re.findall(r"[a-zа-яё0-9]+", text.lower()) if token]
+
+
+def _fuzzy_token_match(a: str, b: str) -> bool:
+    if len(a) < 4 or len(b) < 4:
+        return False
+    if a.startswith(b) or b.startswith(a):
+        return True
+    return a[:4] == b[:4]
+
+
+def _find_faq_answer(kb: KnowledgeBaseSnapshot, incoming_text: str) -> str | None:
+    if not kb.faq:
+        return None
+
+    incoming_tokens = [token for token in _tokenize(incoming_text) if len(token) >= 4]
+    if not incoming_tokens:
+        return None
+
+    best_score = 0
+    best_answer: str | None = None
+    for item in kb.faq:
+        question_tokens = [token for token in _tokenize(item.question) if len(token) >= 4]
+        if not question_tokens:
+            continue
+
+        score = 0
+        for q_token in question_tokens:
+            if any(_fuzzy_token_match(q_token, i_token) for i_token in incoming_tokens):
+                score += 1
+
+        if score > best_score:
+            best_score = score
+            best_answer = item.answer
+
+    if best_score <= 0 or best_answer is None:
+        return None
+    return best_answer.strip() or None
+
+
+_STATE_SCENARIOS: dict[str, list[str]] = {
+    "ASK_EXAM_TYPE": ["уточнение экзамена", "экзамен", "ask_exam"],
+    "INVITE_TRIAL": ["приглашение на пробный", "приглашение на пробник", "invite_trial"],
+    "ASK_ROLE": ["уточнение роли", "ask_role"],
+    "SEND_VK_LINK": ["отправка вк", "ссылка вк", "vk_link"],
+    "DONE": ["done"],
+}
+
+
+def compose_base_draft(
+    incoming_text: str,
+    *,
+    source: str | None,
+    current_state: str,
+    response_state: str,
+    requirement_state: str,
+    meta: dict[str, Any],
+    kb: KnowledgeBaseSnapshot,
+    use_templates: bool = False,
+) -> str:
+    subject_value = meta.get("subject")
+    exam_type_value = meta.get("exam_type")
+    subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
+    exam_type = exam_type_value if isinstance(exam_type_value, str) and exam_type_value.strip() else None
+    tariffs = _format_tariffs(kb, subject=subject, exam_type=exam_type) or ""
+    lesson_format_value = meta.get("lesson_format")
+    lesson_format = (
+        lesson_format_value if isinstance(lesson_format_value, str) and lesson_format_value.strip() else None
+    )
+    price_text = _find_price_text(kb, subject=subject, exam_type=exam_type, lesson_format=lesson_format) or ""
+    schedule = _format_schedule(kb, subject=subject) or ""
+    trial_slots = _trial_slots_for_subject(kb, subject=subject) or ""
+    vk_url = _pick_vk_url(kb, subject)
+
+    context = {
+        "exam_type": str(meta.get("exam_type") or "ЕГЭ/ОГЭ"),
+        "subject": str(meta.get("subject") or "история/обществознание"),
+        "role": str(meta.get("role") or ""),
+        "prices": price_text or tariffs,
+        "schedule": schedule,
+        "trial_slots": trial_slots,
+        "vk_url": vk_url,
+    }
+
+    template: str | None = None
+    if use_templates:
+        scenario_candidates: list[str] = []
+        if current_state == "NEW":
+            scenario_candidates += ["первый контакт", "first_contact"]
+        if response_state == "FAQ_ANSWERING":
+            scenario_candidates += ["ответ на вопрос", "faq", "faq_answer"]
+        scenario_candidates += _STATE_SCENARIOS.get(requirement_state, [])
+        scenario_candidates.append(requirement_state)
+        template = _pick_template(kb, source=source, scenario_candidates=scenario_candidates)
+
+    parts: list[str] = []
+    if template:
+        parts.append(_render_template(template, context))
+
+    lowered = incoming_text.lower()
+    if response_state == "FAQ_ANSWERING":
+        asked_price = any(keyword in lowered for keyword in ["цена", "стоимость", "сколько"])
+        asked_schedule = any(keyword in lowered for keyword in ["расписание", "когда", "время", "дни"])
+
+        if not parts:
+            if asked_price or asked_schedule:
+                parts.append("Да, конечно!")
+            else:
+                parts.append("Сейчас отвечу.")
+
+        if asked_price:
+            if not subject and not exam_type:
+                parts.append(
+                    "Подскажу по ценам. Для начала уточню: нужна подготовка к ЕГЭ или ОГЭ и по какому предмету?"
+                )
+            elif subject and not exam_type:
+                parts.append(f"Подскажу по ценам по предмету {subject}. Уточните, готовитесь к ЕГЭ или ОГЭ?")
+            elif price_text:
+                parts.append(price_text)
+            elif tariffs:
+                parts.append(tariffs)
+            else:
+                parts.append("Пока не вижу точную стоимость по вашему запросу в таблице, могу уточнить и вернуться.")
+
+        if asked_schedule:
+            if schedule:
+                parts.append(schedule)
+            else:
+                parts.append("Пока не вижу расписание по вашему запросу в таблице, могу уточнить и вернуться.")
+
+        if not asked_price and not asked_schedule:
+            faq_answer = _find_faq_answer(kb, incoming_text)
+            if faq_answer:
+                parts.append(faq_answer)
+
+        if len(parts) == 1:
+            parts.append("Подскажите, пожалуйста, что именно вас интересует по занятиям?")
+
+    if requirement_state == "INVITE_TRIAL":
+        parts.append(
+            "Могу пригласить Вас на бесплатный пробный урок, чтобы понять текущий уровень и составить план подготовки."
+        )
+        if trial_slots and subject:
+            parts.append(f"По предмету {subject} сейчас есть свободные варианты времени: {trial_slots}.")
+    elif requirement_state == "ASK_ROLE":
+        trial_time_value = meta.get("trial_time")
+        trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
+        if trial_time:
+            parts.append(f"Отлично, записываем на {trial_time}!")
+        parts.append(
+            "Отлично, договорились!\n\n"
+            "Перед тем как я пришлю ссылку для продолжения общения, хочу уточнить: "
+            "я сейчас общаюсь с родителем или учеником?"
+        )
+    elif requirement_state == "SEND_VK_LINK":
+        role_value = meta.get("role")
+        role = role_value.strip().lower() if isinstance(role_value, str) else ""
+        if "род" in role:
+            parts.append(
+                f"{vk_url} перешлите, пожалуйста, эту ссылку ребенку. Пусть добавляется в друзья — "
+                "там расскажу, как подключиться.\n\n"
+                "Обязательно напишите фамилию и имя ребенка и Ваш номер телефона, привязанный к WhatsApp. "
+                "Это нужно, чтобы я смог(ла) найти его заявку в ВК и отправить информацию насчет пробного занятия."
+            )
+        elif "уч" in role:
+            parts.append(
+                f"{vk_url} добавляйтесь в друзья — там расскажу, как подключиться.\n\n"
+                "Обязательно напишите, как Вы подписаны в ВК, и Ваш номер телефона, привязанный к WhatsApp. "
+                "Это нужно, чтобы я смог(ла) найти вашу заявку и отправить информацию насчет пробного занятия."
+            )
+        else:
+            parts.append(f"{vk_url}\n\nНапишите, пожалуйста, туда, и я продолжу.")
+
+    return "\n\n".join(part for part in parts if part.strip())

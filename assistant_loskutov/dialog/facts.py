@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import re
+
+
+_RE_EXAM_EGE = re.compile(r"\bегэ\b", re.IGNORECASE)
+_RE_EXAM_OGE = re.compile(r"\bогэ\b", re.IGNORECASE)
+
+_SUBJECT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bистор(ия|ию|ией|ии)?\b", re.IGNORECASE), "история"),
+    (re.compile(r"\bобщаг(а|у|ой|е)?\b", re.IGNORECASE), "обществознание"),
+    (re.compile(r"\bобществознани(е|я|ю|ем|и)?\b", re.IGNORECASE), "обществознание"),
+    (re.compile(r"\bобщество\b", re.IGNORECASE), "обществознание"),
+    (re.compile(r"\bматематик(а|у|ой|е|и)?\b", re.IGNORECASE), "математика"),
+    (re.compile(r"\bалгебр(а|у|ой|е)\b", re.IGNORECASE), "математика"),
+    (re.compile(r"\bгеометр(ия|ию|ией|ии)?\b", re.IGNORECASE), "математика"),
+]
+
+_ROLE_PARENT = re.compile(
+    r"\b("
+    r"мама|папа|родител[ьи]|отец|мать|"
+    r"сын(ок|а|у|ом|е)?|"
+    r"доч(ь|ка|ке|кой|ку|ери)?|"
+    r"реб[её]н(ок|ка|ку|ком|ке)|"
+    r"дет(и|ей)"
+    r")\b",
+    re.IGNORECASE,
+)
+_ROLE_STUDENT = re.compile(
+    r"\b("
+    r"я\s*(ученик|ученица|школьник|школьница|учащийся)|"
+    r"я\s*(в|из)\s*(9|10|11)\s*класс(е|а)?|"
+    r"я\s*сдаю|"
+    r"сдаю\s*(егэ|огэ)|"
+    r"я\s*готовлюсь|"
+    r"готовлюсь\s*(к)?\s*(егэ|огэ)|"
+    r"я\s*хочу\s*сдать"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_TRIAL_CONTEXT = re.compile(r"\b(пробн(ый|ого|ом)?|пробник|бесплатн(ый|ого|ом)? урок|пробное занятие)\b", re.IGNORECASE)
+_YES = re.compile(r"\b(да|давайте|хочу|хотим|можно|соглас(ен|на)|запишите)\b", re.IGNORECASE)
+_NO = re.compile(r"\b(нет|не надо|не нужно|не хочу|не интересно|неинтересно)\b", re.IGNORECASE)
+_THINKING = re.compile(r"\b(подума(ю|ем)|позже|потом|пока не знаю|возможно)\b", re.IGNORECASE)
+_RE_TIME = re.compile(r"\b([01]?\d|2[0-3]):[0-5]\d\b")
+_RE_CLEAN = re.compile(r"[^a-zа-яё0-9\s]", re.IGNORECASE)
+_RE_INDIVIDUAL = re.compile(r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую))?)\b", re.IGNORECASE)
+_RE_GRADE = re.compile(
+    r"\b(5|6|7|8|9|10|11)\s*(?:класс(?:а|е|у|ом|ы|ах|ам)?|кл\.?)\b",
+    re.IGNORECASE,
+)
+_RE_GRADE_CASED = re.compile(
+    r"\b(5|6|7|8|9|10|11)\s*[- ]?(?:м|ом|ым|й|ый|ой)\s*класс(?:а|е|у|ом|ы|ах|ам)?\b",
+    re.IGNORECASE,
+)
+
+_GREETING_PHRASES = [
+    "привет",
+    "приветик",
+    "здравствуйте",
+    "здрасьте",
+    "добрый день",
+    "добрый вечер",
+    "доброе утро",
+    "доброго дня",
+    "доброго вечера",
+    "доброго утра",
+    "хай",
+    "алло",
+]
+
+
+def extract_exam_type(text: str) -> str | None:
+    if _RE_EXAM_EGE.search(text):
+        return "ЕГЭ"
+    if _RE_EXAM_OGE.search(text):
+        return "ОГЭ"
+    return None
+
+
+def extract_subject(text: str) -> str | None:
+    for pattern, subject in _SUBJECT_PATTERNS:
+        if pattern.search(text):
+            return subject
+    return None
+
+
+def extract_role(text: str) -> str | None:
+    if _ROLE_PARENT.search(text):
+        return "родитель"
+    if _ROLE_STUDENT.search(text):
+        return "ученик"
+    return None
+
+
+def extract_trial_interest(text: str) -> str | None:
+    if _NO.search(text):
+        return "no"
+    if _THINKING.search(text):
+        return "thinking"
+
+    has_trial_context = bool(_TRIAL_CONTEXT.search(text))
+    has_time = bool(_RE_TIME.search(text))
+    if has_trial_context or has_time:
+        if _YES.search(text):
+            return "yes"
+    return None
+
+
+def extract_lesson_format(text: str) -> str | None:
+    if _RE_INDIVIDUAL.search(text):
+        return "индивидуальные"
+    return None
+
+
+def extract_trial_time(text: str) -> str | None:
+    match = _RE_TIME.search(text)
+    if not match:
+        return None
+    value = match.group(0).strip()
+    return value or None
+
+
+def extract_grade(text: str) -> int | None:
+    matches = _RE_GRADE.findall(text) + _RE_GRADE_CASED.findall(text)
+    if not matches:
+        return None
+    try:
+        grade = int(matches[0])
+    except ValueError:
+        return None
+    if 5 <= grade <= 11:
+        return grade
+    return None
+
+
+def message_has_greeting(text: str) -> bool:
+    lowered = text.strip().lower()
+    if not lowered:
+        return False
+    normalized = _RE_CLEAN.sub(" ", lowered)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return any(phrase in normalized for phrase in _GREETING_PHRASES)
+
+
+def message_has_question(text: str) -> bool:
+    if _is_smalltalk(text):
+        return False
+    if "?" in text:
+        return True
+    lowered = text.lower()
+    keywords = [
+        "сколько",
+        "стоимость",
+        "цена",
+        "когда",
+        "как",
+        "какой",
+        "какая",
+        "какие",
+        "можно",
+        "подскажите",
+    ]
+    return any(keyword in lowered for keyword in keywords)
+
+
+def _is_smalltalk(text: str) -> bool:
+    lowered = text.strip().lower()
+    if not lowered:
+        return False
+    if len(lowered) > 60:
+        return False
+
+    business_markers = [
+        "урок",
+        "занят",
+        "подготов",
+        "егэ",
+        "огэ",
+        "стоим",
+        "цена",
+        "распис",
+        "когда",
+        "время",
+        "пробн",
+        "вк",
+        "ссылк",
+        "тариф",
+    ]
+    if any(marker in lowered for marker in business_markers):
+        return False
+
+    normalized = _RE_CLEAN.sub(" ", lowered)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+
+    short_greetings = {
+        "привет",
+        "приветик",
+        "здравствуйте",
+        "здрасьте",
+        "добрый день",
+        "добрый вечер",
+        "доброе утро",
+        "хай",
+        "алло",
+    }
+    if normalized in short_greetings:
+        return True
+
+    if any(phrase in normalized for phrase in ["как дела", "как вы", "что нового", "как жизнь"]):
+        return True
+
+    return False
+
+
+def extract_facts(text: str) -> dict[str, str]:
+    facts: dict[str, str] = {}
+
+    exam_type = extract_exam_type(text)
+    if exam_type:
+        facts["exam_type"] = exam_type
+
+    subject = extract_subject(text)
+    if subject:
+        facts["subject"] = subject
+
+    role = extract_role(text)
+    if role:
+        facts["role"] = role
+
+    trial_interest = extract_trial_interest(text)
+    if trial_interest:
+        facts["trial_interest"] = trial_interest
+
+    lesson_format = extract_lesson_format(text)
+    if lesson_format:
+        facts["lesson_format"] = lesson_format
+
+    trial_time = extract_trial_time(text)
+    if trial_time:
+        facts["trial_time"] = trial_time
+
+    grade = extract_grade(text)
+    if grade is not None:
+        facts["grade"] = str(grade)
+
+    return facts
