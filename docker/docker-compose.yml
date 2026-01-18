@@ -1,0 +1,40 @@
+version: '3.8'
+
+services:
+  ai-agent-loskutov:
+    image: "${DOCKER_IMAGE}"
+    container_name: ai-agent-loskutov
+    env_file:
+      - .env
+    environment:
+      - HTTP_PROXY=http://185.200.179.86:23128
+      - HTTPS_PROXY=http://185.200.179.86:23128
+      - NO_PROXY=localhost,127.0.0.1
+    ports:
+      - "8005:8005"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8005/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - ai-agent-loskutov
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: '2'
+    #       memory: 2G
+    #     reservations:
+    #       cpus: '0.5'
+    #       memory: 512M
+
+networks:
+  ai-agent-loskutov:
+    driver: bridge

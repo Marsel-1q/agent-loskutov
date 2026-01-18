@@ -1,0 +1,104 @@
+stages:
+  - build
+  - deploy
+
+variables:
+  SERVICE: "ai-agent-loskutov"
+  CI_DEV_REGISTRY_IMAGE: "$CI_REGISTRY_IMAGE/dev"
+  CI_PROD_REGISTRY_IMAGE: "$CI_REGISTRY_IMAGE/prod"
+  DEV_ENV: "dev"
+  PROD_ENV: "prod"
+  
+  BUILD_TAG: build-did
+  DEV_TAG: group-deploy-shell
+  PROD_TAG: server-a-shell
+
+
+build:
+  stage: build
+  image: docker:24.0.6
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      variables:
+        DOCKER_IMAGE: $CI_DEV_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+        DOCKER_IMAGE_LATEST: $CI_DEV_REGISTRY_IMAGE:latest
+        ENV: $ENV_DEV
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      variables:
+        DOCKER_IMAGE: $CI_PROD_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+        DOCKER_IMAGE_LATEST: $CI_PROD_REGISTRY_IMAGE:latest
+        ENV: $ENV_PROD
+  variables:
+    DOCKER_HOST: unix:///var/run/docker.sock
+    DOCKER_TLS_CERTDIR: ""
+    DOCKER_BUILDKIT: 1
+    AWS_ACCESS_KEY_ID: $YC_S3_ACCESS_KEY
+    AWS_SECRET_ACCESS_KEY: $YC_S3_SECRET_KEY
+    AWS_DEFAULT_REGION: ru-central1
+    AWS_ENDPOINT_URL: $YC_S3_ENDPOINT_URL
+    S3_BUCKET_NAME: $YC_S3_BUCKET_NAME
+    BUILDKIT_PROGRESS: plain
+  before_script:
+    - apk add --no-cache aws-cli
+    - |
+      echo "Проверка доступа к S3..."
+      aws configure set aws_access_key_id $AWS_ACCESS_KEY_ID
+      aws configure set aws_secret_access_key $AWS_SECRET_ACCESS_KEY
+      aws configure set default.region $AWS_DEFAULT_REGION
+      aws configure set default.s3.endpoint_url $AWS_ENDPOINT_URL
+      
+      if ! aws --endpoint-url $AWS_ENDPOINT_URL s3 ls "s3://$S3_BUCKET_NAME"; then
+        echo "❌ Ошибка доступа к S3!"
+        exit 1
+      fi
+    - docker buildx create --name mybuilder --driver docker-container --use
+    - docker buildx inspect --bootstrap
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - |
+      docker buildx build \
+        --push \
+        --platform linux/amd64 \
+        -f docker/Dockerfile \
+        -t "$DOCKER_IMAGE" \
+        -t "$DOCKER_IMAGE_LATEST" \
+        --cache-to type=s3,bucket=$S3_BUCKET_NAME,name=$SERVICE-cache-$CI_COMMIT_REF_NAME,mode=max,compression=zstd,region=$AWS_DEFAULT_REGION,endpoint_url=$AWS_ENDPOINT_URL \
+        --cache-from type=s3,bucket=$S3_BUCKET_NAME,name=$SERVICE-cache-$CI_COMMIT_REF_NAME,region=$AWS_DEFAULT_REGION,endpoint_url=$AWS_ENDPOINT_URL \
+        . \
+  after_script:
+    - docker buildx rm mybuilder || true
+  allow_failure: false
+  tags:
+    - $BUILD_TAG
+
+
+deploy dev:
+  stage: deploy
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  variables:
+    DOCKER_IMAGE: $CI_DEV_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+  script:
+    - docker pull $DOCKER_IMAGE || true
+    - cp $ENV_DEV docker/.env
+    - docker compose --env-file docker/.env -f docker/docker-compose.yml up -d --force-recreate
+  tags:
+    - $DEV_TAG
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+
+
+deploy prod:
+  stage: deploy
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  variables:
+    DOCKER_IMAGE: $CI_PROD_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+  script:
+    - docker pull $DOCKER_IMAGE || true
+    - cp $ENV_PROD docker/.env
+    - docker compose --env-file docker/.env -f docker/docker-compose.yml up -d --force-recreate
+  tags:
+    - $PROD_TAG
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
