@@ -12,7 +12,8 @@ variables:
   BUILD_TAG: build-did
   DEV_TAG: group-deploy-shell
   PROD_TAG: server-a-shell
-
+  DEV_NETWORK: devserver_default
+  PROD_NETWORK: auditor_default
 
 build:
   stage: build
@@ -79,6 +80,7 @@ deploy dev:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   variables:
     DOCKER_IMAGE: $CI_DEV_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    NETWORK: $DEV_NETWORK
   script:
     - docker pull $DOCKER_IMAGE || true
     - cp $ENV_DEV docker/.env
@@ -95,6 +97,7 @@ deploy prod:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   variables:
     DOCKER_IMAGE: $CI_PROD_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    NETWORK: $PROD_NETWORK
   script:
     - docker pull $DOCKER_IMAGE || true
     - cp $ENV_PROD docker/.env
