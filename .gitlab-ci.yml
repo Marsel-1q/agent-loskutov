@@ -65,6 +65,7 @@ build:
         --cache-to type=s3,bucket=$S3_BUCKET_NAME,name=$SERVICE-cache-$CI_COMMIT_REF_NAME,mode=max,compression=zstd,region=$AWS_DEFAULT_REGION,endpoint_url=$AWS_ENDPOINT_URL \
         --cache-from type=s3,bucket=$S3_BUCKET_NAME,name=$SERVICE-cache-$CI_COMMIT_REF_NAME,region=$AWS_DEFAULT_REGION,endpoint_url=$AWS_ENDPOINT_URL \
         . \
+        --build-arg PSQL_CRT="${PSQL_CRT}"
   after_script:
     - docker buildx rm mybuilder || true
   allow_failure: false

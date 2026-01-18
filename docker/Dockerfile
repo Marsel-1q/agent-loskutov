@@ -17,6 +17,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 FROM python:3.13-slim
 
+ARG PSQL_CRT
+
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
@@ -34,7 +36,8 @@ COPY assistant_loskutov ./assistant_loskutov
 COPY alembic.ini ./
 
 RUN groupadd -r appuser && useradd -r -g appuser appuser && \
-    chown -R appuser:appuser /app
+    chown -R appuser:appuser /app \
+    echo "$PSQL_CRT" | base64 -d > /app/postgres_ssl.crt
 
 USER appuser
 
