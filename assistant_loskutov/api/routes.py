@@ -61,7 +61,8 @@ async def bitrix_events(
         # Debug log to extract access_token from Grafana
         auth_data = payload.get("auth") or {k: payload.get(k) for k in ["access_token", "domain", "member_id"] if k in payload}
         if auth_data:
-            logger.info("DEBUG Auth Data: %s", auth_data)
+            logger.info("CRITICAL DEBUG Auth Data (logger): %s", auth_data)
+            print(f"CRITICAL DEBUG Auth Data (print): {auth_data}", flush=True)
     except BitrixEventParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
