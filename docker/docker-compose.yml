@@ -5,8 +5,8 @@ services:
     env_file:
       - .env
     environment:
-      - HTTP_PROXY=http://185.200.179.86:23128
-      - HTTPS_PROXY=http://185.200.179.86:23128
+      - HTTP_PROXY=http://95.81.103.89:3128
+      - HTTPS_PROXY=http://95.81.103.89:3128
       - NO_PROXY=localhost,127.0.0.1
     ports:
       - "8005:8005"
