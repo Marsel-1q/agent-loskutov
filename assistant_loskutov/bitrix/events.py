@@ -14,6 +14,8 @@ class NormalizedBitrixEvent:
     external_message_id: str | None
     lead_id: str | None
     source: str | None
+    author_id: str | None = None
+    is_external: bool = True
 
 
 class BitrixEventParseError(ValueError):
@@ -163,6 +165,9 @@ def normalize_bitrix_event(payload: dict[str, Any]) -> NormalizedBitrixEvent:
     lead_id = payload.get("lead_id") or _first_str_by_keys(payload, {"LEAD_ID", "lead_id", "crm_entity_id", "ENTITY_ID"})
     source = payload.get("source") or _first_str_by_keys(payload, {"SOURCE", "source", "connector_id", "CONNECTOR_ID"})
 
+    author_id = _to_str(payload.get("author_id") or _first_str_by_keys(payload, {"AUTHOR_ID", "author_id", "user_id", "USER_ID"}))
+    is_external = True
+
     openlines_item = _extract_openlines_item(payload)
     if openlines_item:
         connector = _as_dict(openlines_item.get("connector") or openlines_item.get("CONNECTOR")) or {}
@@ -175,6 +180,14 @@ def normalize_bitrix_event(payload: dict[str, Any]) -> NormalizedBitrixEvent:
         connector_id = _to_str(connector.get("connector_id"))
         line_id = _to_str(connector.get("line_id"))
         message_id = _to_str(message.get("id"))
+
+        # Ironclad logic: compare author_id with client_id (from connector)
+        client_id = _to_str(connector.get("user_id") or connector.get("USER_ID"))
+        msg_author_id = _to_str(message.get("user_id") or message.get("USER_ID"))
+        author_id = author_id or msg_author_id
+
+        if client_id and msg_author_id and client_id != msg_author_id:
+            is_external = False
 
         if external_message_id is None and message_id:
             parts = ["ol"]
@@ -206,4 +219,6 @@ def normalize_bitrix_event(payload: dict[str, Any]) -> NormalizedBitrixEvent:
         external_message_id=external_message_id,
         lead_id=lead_id,
         source=source,
+        author_id=author_id,
+        is_external=is_external,
     )

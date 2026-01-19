@@ -14,6 +14,12 @@ def is_crm_activity_event(payload: dict[str, Any]) -> bool:
     return event.strip().upper() in SUPPORTED_ACTIVITY_EVENTS
 
 
+def is_incoming_activity(activity: dict[str, Any]) -> bool:
+    # 1 - incoming, 2 - outgoing
+    direction = str(activity.get("DIRECTION") or activity.get("direction") or "")
+    return direction == "1"
+
+
 def extract_crm_activity_id(payload: dict[str, Any]) -> str | None:
     data = payload.get("data") or payload.get("DATA")
     if not isinstance(data, dict):

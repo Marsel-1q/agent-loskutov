@@ -15,6 +15,7 @@ from assistant_loskutov.bitrix.crm_activity import (
     extract_activity_text,
     extract_crm_activity_id,
     is_crm_activity_event,
+    is_incoming_activity,
     is_openlines_activity,
 )
 from assistant_loskutov.bitrix.events import BitrixEventParseError, normalize_bitrix_event, parse_request_body
@@ -57,6 +58,10 @@ async def bitrix_events(
     settings = get_settings()
     try:
         payload = parse_request_body(request.headers.get("content-type"), await request.body())
+        # Debug log to extract access_token from Grafana
+        auth_data = payload.get("auth") or {k: payload.get(k) for k in ["access_token", "domain", "member_id"] if k in payload}
+        if auth_data:
+            logger.info("DEBUG Auth Data: %s", auth_data)
     except BitrixEventParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -82,6 +87,10 @@ async def bitrix_events(
             return BitrixEventOut(status="ok", bitrix_error="Unexpected crm.activity.get response: missing result")
 
         if not is_openlines_activity(activity):
+            return BitrixEventOut(status="ok")
+
+        if not is_incoming_activity(activity):
+            logger.info("Ignoring outgoing CRM activity %s", activity_id)
             return BitrixEventOut(status="ok")
 
         owner_type_id, owner_id = extract_activity_owner(activity)
@@ -117,6 +126,10 @@ async def bitrix_events(
         if event.lead_id:
             crm_entity_type = crm_entity_type or "lead"
             crm_entity_id = crm_entity_id or event.lead_id
+
+    if not event.is_external:
+        logger.info("Ignoring non-external message (author_id=%s, chat_id=%s)", event.author_id, event.openline_chat_id)
+        return BitrixEventOut(status="ok")
 
     draft = None
     conversation = None
