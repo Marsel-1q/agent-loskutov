@@ -480,7 +480,7 @@ async def bitrix_events(
             if field_map["priority"]:
                 update_fields[field_map["priority"]] = priority
 
-            if bitrix_error is None:
+            if bitrix_error is None and settings.bitrix_lead_stage_updates_enabled:
                 try:
                     stage_name = compute_lead_stage_name(event.text, meta=meta, current_state=previous_state)
                     stage_id = bitrix_service.resolve_lead_status_id_by_name(stage_name)

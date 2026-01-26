@@ -117,3 +117,59 @@ def test_bitrix_events_publishes_timeline_comment_and_updates_lead_fields(db_ses
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()
+
+
+def test_bitrix_events_does_not_move_lead_stage_when_disabled(db_sessionmaker, bitrix_mock, monkeypatch):
+    get_settings.cache_clear()
+    monkeypatch.setenv("BITRIX_LEAD_STAGE_UPDATES_ENABLED", "false")
+    monkeypatch.setenv("BITRIX_LEAD_FIELD_STATE", "UF_STATE")
+    monkeypatch.setenv("BITRIX_LEAD_FIELD_NEED_HUMAN", "UF_NEED_HUMAN")
+    monkeypatch.setenv("BITRIX_LEAD_FIELD_PRIORITY", "UF_PRIORITY")
+
+    def _override_get_db_session():
+        db: Session = db_sessionmaker()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db_session] = _override_get_db_session
+    app.dependency_overrides[get_kb_service] = lambda: None
+    app.dependency_overrides[get_llm_service] = lambda: None
+    app.dependency_overrides[get_bitrix_service] = lambda: bitrix_mock.service
+
+    try:
+        with TestClient(app) as client:
+            payload = {
+                "openline_chat_id": "chat-1",
+                "external_message_id": "msg-1",
+                "text": "Здравствуйте!",
+                "source": "whatsapp",
+                "lead_id": "123",
+            }
+            response = client.post("/bitrix/events", json=payload)
+            assert response.status_code == 200
+            body = response.json()
+            assert body["status"] == "ok"
+            assert body["bitrix_published"] is True
+            assert body["bitrix_comment_id"] == "777"
+            assert body["bitrix_lead_updated"] is True
+
+        assert len(bitrix_mock.seen) == 3
+
+        url1_new, _data1_new = bitrix_mock.seen[0]
+        assert url1_new.endswith("/crm.lead.get.json")
+
+        url2, _data2 = bitrix_mock.seen[1]
+        assert url2.endswith("/crm.timeline.comment.add.json")
+
+        url3, data3 = bitrix_mock.seen[2]
+        assert url3.endswith("/crm.lead.update.json")
+        assert data3["id"] == "123"
+        assert data3["fields[UF_STATE]"] == "ASK_EXAM_TYPE"
+        assert data3["fields[UF_NEED_HUMAN]"] == "N"
+        assert data3["fields[UF_PRIORITY]"] == "P4"
+        assert "fields[STATUS_ID]" not in data3
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()

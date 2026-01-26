@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     bitrix_webhook_url: str | None = Field(default=None)
     bitrix_timeout_seconds: float = Field(default=10.0)
     bitrix_draft_comment_hidden: bool = Field(default=True)
+    bitrix_lead_stage_updates_enabled: bool = Field(default=True)
 
     bitrix_lead_field_state: str | None = Field(default=None)
     bitrix_lead_field_exam_type: str | None = Field(default=None)
