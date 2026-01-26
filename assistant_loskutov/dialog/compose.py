@@ -351,9 +351,9 @@ def compose_base_draft(
 
         if not parts:
             if asked_price or asked_schedule:
-                parts.append("Да, конечно!")
+                parts.append("Да, конечно)")
             else:
-                parts.append("Сейчас отвечу.")
+                parts.append("Хорошо, подскажу)")
 
         if asked_price:
             if not subject and not exam_type:

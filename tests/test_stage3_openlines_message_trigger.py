@@ -66,7 +66,23 @@ def bitrix_mock():
         seen.append((str(request.url), parsed))
 
         if str(request.url).endswith("imopenlines.dialog.get.json"):
-            return httpx.Response(200, json={"result": {"entity_data_1": "Y|LEAD|123|"}})
+            return httpx.Response(
+                200,
+                json={
+                    "result": {
+                        "id": 2024,
+                        "crm_entity_type": "lead",
+                        "crm_entity_id": "123",
+                        # 6th parameter is SESSION_ID (see docs).
+                        "entity_data_1": "N|NONE|0|N|N|469|",
+                    }
+                },
+            )
+        if str(request.url).endswith("im.dialog.messages.get.json"):
+            return httpx.Response(
+                200,
+                json={"result": {"messages": [{"id": "1", "author_id": "11", "text": "prev", "date": "2026-01-01T00:00:00+00:00"}]}},
+            )
         if str(request.url).endswith("crm.timeline.comment.add.json"):
             return httpx.Response(200, json={"result": 777})
         if str(request.url).endswith("crm.status.list.json"):
@@ -76,6 +92,8 @@ def bitrix_mock():
             )
         if str(request.url).endswith("crm.lead.update.json"):
             return httpx.Response(200, json={"result": True})
+        if str(request.url).endswith("crm.lead.get.json"):
+            return httpx.Response(200, json={"result": {"ID": "123", "TITLE": "Тест - Авито"}})
         return httpx.Response(404, json={"error": "UNKNOWN"})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -110,26 +128,40 @@ def test_openlines_event_resolves_lead_and_publishes_comment(db_sessionmaker, bi
             assert conversation is not None
             assert conversation.lead_id == "123"
 
-        assert len(bitrix_mock.seen) == 4
+        assert len(bitrix_mock.seen) == 7
+        # First call is imopenlines.dialog.get for CRM entity resolution
         url1, data1 = bitrix_mock.seen[0]
         assert url1.endswith("/imopenlines.dialog.get.json")
         assert data1["USER_CODE"] == "telegrambot|1|6007426762|11"
 
+        # Second call is imopenlines.dialog.get for fetching chat history
         url2, data2 = bitrix_mock.seen[1]
-        assert url2.endswith("/crm.timeline.comment.add.json")
-        assert data2["fields[ENTITY_TYPE]"] == "lead"
-        assert data2["fields[ENTITY_ID]"] == "123"
-        assert "Draft-ответ" in data2["fields[COMMENT]"]
-        assert data2["fields[IS_HIDDEN]"] == "Y"
+        assert url2.endswith("/imopenlines.dialog.get.json")
 
+        # Third call is im.dialog.messages.get (history)
         url3, data3 = bitrix_mock.seen[2]
-        assert url3.endswith("/crm.status.list.json")
-        assert data3["filter[ENTITY_ID]"] == "STATUS"
+        assert url3.endswith("/im.dialog.messages.get.json")
+        assert data3["DIALOG_ID"] == "chat2024"
 
-        url4, data4 = bitrix_mock.seen[3]
-        assert url4.endswith("/crm.lead.update.json")
-        assert data4["id"] == "123"
-        assert data4["fields[STATUS_ID]"] == "IN_WORK"
+        # Fourth call is crm.lead.get (for subject extraction)
+        url4_new, data4_new = bitrix_mock.seen[3]
+        assert url4_new.endswith("/crm.lead.get.json")
+
+        url5, data5 = bitrix_mock.seen[4]
+        assert url5.endswith("/crm.timeline.comment.add.json")
+        assert data5["fields[ENTITY_TYPE]"] == "lead"
+        assert data5["fields[ENTITY_ID]"] == "123"
+        assert "Draft-ответ" in data5["fields[COMMENT]"]
+        assert data5["fields[IS_HIDDEN]"] == "Y"
+
+        url6, data6 = bitrix_mock.seen[5]
+        assert url6.endswith("/crm.status.list.json")
+        assert data6["filter[ENTITY_ID]"] == "STATUS"
+
+        url7, data7 = bitrix_mock.seen[6]
+        assert url7.endswith("/crm.lead.update.json")
+        assert data7["id"] == "123"
+        assert data7["fields[STATUS_ID]"] == "IN_WORK"
     finally:
         app.dependency_overrides.clear()
 

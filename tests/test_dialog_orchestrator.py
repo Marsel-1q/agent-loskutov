@@ -247,6 +247,7 @@ def test_orchestrator_refuses_middle_school_requests():
     )
     assert result.stored_state == "DONE"
     assert "только подготовкой к экзаменам" in result.draft_text.lower()
+    assert "чем могу помочь" not in result.draft_text.lower()
 
     result2 = orchestrator.generate_draft(
         "Подтянуть историю, ребенок в 7 классе",
@@ -256,6 +257,31 @@ def test_orchestrator_refuses_middle_school_requests():
     )
     assert result2.stored_state == "DONE"
     assert "до 9 класса" in result2.draft_text.lower()
+    assert "чем могу помочь" not in result2.draft_text.lower()
+
+
+def test_orchestrator_done_state_does_not_append_template_closing():
+    kb = KnowledgeBaseSnapshot(tariffs=[], prices=[], schedule=[], faq=[], templates={}, links={}, vk_links={})
+    llm = _DraftAwareLLM()
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb), llm_service=llm)  # type: ignore[arg-type]
+
+    meta = {
+        "exam_type": "ЕГЭ",
+        "subject": "история",
+        "trial_interest": "yes",
+        "role": "родитель",
+        "vk_link_sent": True,
+    }
+    result = orchestrator.generate_draft(
+        "Перенесите пробный урок",
+        current_state="DONE",
+        meta=meta,
+        source="whatsapp",
+    )
+    assert result.stored_state == "DONE"
+    assert result.llm_used is True
+    assert llm.last_draft == ""
+    assert "если появятся вопросы" not in result.draft_text.lower()
 
 
 def test_orchestrator_does_not_repeat_greeting_when_already_greeted():
@@ -286,6 +312,18 @@ class _StubLLM:
                 required_question = lines[idx + 1].strip()
                 return f"Здравствуйте!\n\n{required_question}"
         return "Здравствуйте?\n\nПодскажите, чем могу помочь?"
+
+
+@dataclass
+class _DraftAwareLLM:
+    last_draft: str | None = None
+
+    def rewrite_draft(self, draft: str, *, context: str) -> str:  # noqa: ARG002
+        self.last_draft = draft
+        # If the base draft contains any template closing, it would leak into the final text.
+        if draft.strip():
+            return f"{draft}\n\nНапишите, пожалуйста, на какой день и время Вам удобно?"
+        return "Напишите, пожалуйста, на какой день и время Вам удобно?"
 
 
 def test_orchestrator_passes_history_to_llm_context():

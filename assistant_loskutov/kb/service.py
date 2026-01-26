@@ -41,6 +41,7 @@ class KnowledgeBaseService:
         sheet_templates_name: str = "Шаблоны сообщений",
         sheet_faq_name: str = "faq",
         sheet_links_name: str = "Ссылки на ВК",
+        sheet_guide_name: str = "guide",
         client: httpx.Client | None = None,
     ) -> None:
         self._spreadsheet_id = spreadsheet_id
@@ -50,6 +51,7 @@ class KnowledgeBaseService:
         self._sheet_templates_name = sheet_templates_name
         self._sheet_faq_name = sheet_faq_name
         self._sheet_links_name = sheet_links_name
+        self._sheet_guide_name = sheet_guide_name
         self._client = client
 
         self._lock = threading.Lock()
@@ -107,7 +109,7 @@ class KnowledgeBaseService:
             with httpx.Client(timeout=10.0) as client:
                 response = client.get(url)
         else:
-            response = self._client.get(url)
+            response = self._client.get(url, timeout=10.0)
 
         response.raise_for_status()
         return response.text
@@ -162,8 +164,10 @@ class KnowledgeBaseService:
         templates_rows = self._fetch_sheet_rows_safe(self._sheet_templates_name)
         faq_rows = self._fetch_sheet_rows_safe(self._sheet_faq_name)
         links_rows = self._fetch_sheet_rows_safe(self._sheet_links_name)
+        guide_rows = self._fetch_sheet_rows_safe(self._sheet_guide_name)
 
         links, vk_links = self._parse_links(links_rows)
+        guide = self._parse_guide(guide_rows)
 
         return KnowledgeBaseSnapshot(
             tariffs=tariffs,
@@ -173,6 +177,7 @@ class KnowledgeBaseService:
             templates=self._parse_templates(templates_rows),
             links=links,
             vk_links=vk_links,
+            guide=guide,
         )
 
     def _fetch_sheet_rows_safe(self, sheet_name: str) -> list[dict[str, str]]:
@@ -364,3 +369,27 @@ class KnowledgeBaseService:
             links[norm_name] = url
             vk_links[norm_name] = url
         return links, vk_links
+
+    def _parse_guide(self, rows: list[dict[str, str]]) -> list[str]:
+        """Parse guide sheet with conversation rules and regulations.
+        
+        The guide sheet may have any column structure - we just take
+        the first non-empty cell from each row.
+        """
+        rules: list[str] = []
+        for row in rows:
+            # Try multiple possible column names first
+            rule = _pick(row, [
+                "правило", "rule", "текст", "text", "сценарий", "scenario",
+                "описание", "description", "content", "инструкция", "instruction"
+            ])
+            # If no known column found, take any non-empty value
+            if not rule:
+                for value in row.values():
+                    if value and value.strip():
+                        rule = value.strip()
+                        break
+            if rule:
+                rules.append(rule)
+        return rules
+

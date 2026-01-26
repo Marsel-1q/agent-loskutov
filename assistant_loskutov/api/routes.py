@@ -19,7 +19,8 @@ from assistant_loskutov.bitrix.crm_activity import (
     is_openlines_activity,
 )
 from assistant_loskutov.bitrix.events import BitrixEventParseError, normalize_bitrix_event, parse_request_body
-from assistant_loskutov.bitrix.openlines import resolve_crm_entity_from_openlines
+from assistant_loskutov.bitrix.lead_parser import extract_subject_from_title
+from assistant_loskutov.bitrix.openlines import extract_openlines_user_code, oauth_call, resolve_crm_entity_from_openlines
 from assistant_loskutov.bitrix.service import BitrixService
 from assistant_loskutov.core.deps import get_bitrix_service, get_kb_service, get_llm_service
 from assistant_loskutov.core.settings import get_settings
@@ -58,11 +59,6 @@ async def bitrix_events(
     settings = get_settings()
     try:
         payload = parse_request_body(request.headers.get("content-type"), await request.body())
-        # Debug log to extract access_token from Grafana
-        auth_data = payload.get("auth") or {k: payload.get(k) for k in ["access_token", "domain", "member_id"] if k in payload}
-        if auth_data:
-            logger.info("CRITICAL DEBUG Auth Data (logger): %s", auth_data)
-            print(f"CRITICAL DEBUG Auth Data (print): {auth_data}", flush=True)
     except BitrixEventParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -140,12 +136,31 @@ async def bitrix_events(
     previous_state: str | None = None
 
     try:
+        # Deduplication by external_message_id
         if event.external_message_id:
             existing = db.scalar(
                 select(Message.id).where(Message.external_message_id == event.external_message_id).limit(1)
             )
             if existing is not None:
                 return BitrixEventOut(status="ok", duplicate=True)
+
+        # Additional deduplication: check if same text was received in last 10 seconds
+        from datetime import timedelta
+        recent_cutoff = datetime.now(UTC) - timedelta(seconds=10)
+        existing_text_match = db.scalar(
+            select(Message.id)
+            .join(Conversation, Message.conversation_id == Conversation.id)
+            .where(
+                Conversation.openline_chat_id == event.openline_chat_id,
+                Message.direction == "in",
+                Message.text == event.text,
+                Message.created_at >= recent_cutoff,
+            )
+            .limit(1)
+        )
+        if existing_text_match is not None:
+            logger.info("Duplicate message detected by text match (chat_id=%s)", event.openline_chat_id)
+            return BitrixEventOut(status="ok", duplicate=True)
 
         conversation = db.scalar(
             select(Conversation).where(Conversation.openline_chat_id == event.openline_chat_id).limit(1)
@@ -177,7 +192,175 @@ async def bitrix_events(
             .order_by(Message.created_at.desc())
             .limit(12)
         ).all()
+
+        # Always try to sync with Bitrix OpenLines API to get operator replies sent
+        # directly in Bitrix (and not through this agent).
+        if event.openline_chat_id and (bitrix_service is not None or isinstance(payload.get("auth"), dict)):
+            oauth_auth = payload.get("auth") if isinstance(payload.get("auth"), dict) else payload.get("AUTH")
+
+            def _call(method: str, params: dict) -> dict:
+                if isinstance(oauth_auth, dict):
+                    return oauth_call(
+                        auth=oauth_auth,
+                        method=method,
+                        payload=params,
+                        timeout_seconds=settings.bitrix_timeout_seconds,
+                    )
+                if bitrix_service is None:
+                    raise RuntimeError("Bitrix is not configured")
+                return bitrix_service.call(method, params)
+
+            def _to_int(value: object) -> int | None:
+                if isinstance(value, int):
+                    return value
+                if isinstance(value, str) and value.isdigit():
+                    return int(value)
+                return None
+
+            def _parse_session_id(entity_data_1: object) -> int | None:
+                if not isinstance(entity_data_1, str) or not entity_data_1.strip():
+                    return None
+                parts = [p for p in entity_data_1.split("|")]
+                if len(parts) < 6:
+                    return None
+                candidate = parts[5].strip()
+                if candidate.isdigit() and int(candidate) > 0:
+                    return int(candidate)
+                return None
+
+            def _parse_iso_datetime(value: object) -> datetime | None:
+                if not isinstance(value, str) or not value.strip():
+                    return None
+                raw = value.strip()
+                # datetime.fromisoformat does not handle trailing "Z" reliably.
+                if raw.endswith("Z"):
+                    raw = raw[:-1] + "+00:00"
+                try:
+                    parsed = datetime.fromisoformat(raw)
+                except ValueError:
+                    return None
+                if parsed.tzinfo is None:
+                    return parsed.replace(tzinfo=UTC)
+                return parsed.astimezone(UTC)
+
+            try:
+                user_code = extract_openlines_user_code(payload)
+                dialog_params: dict | None = {"USER_CODE": user_code} if user_code else None
+
+                # Fallbacks for synthetic/manual events (no Open Lines payload).
+                if dialog_params is None and isinstance(event.openline_chat_id, str):
+                    chat_id_str = event.openline_chat_id.strip()
+                    if chat_id_str.isdigit():
+                        dialog_params = {"CHAT_ID": int(chat_id_str)}
+                    elif chat_id_str.startswith("chat") and chat_id_str[4:].isdigit():
+                        dialog_params = {"DIALOG_ID": chat_id_str}
+
+                if dialog_params is None:
+                    raise RuntimeError("Cannot resolve Open Lines dialog: missing USER_CODE/CHAT_ID/DIALOG_ID")
+
+                dialog_data = _call("imopenlines.dialog.get", dialog_params)
+                dialog_result = dialog_data.get("result")
+                if not isinstance(dialog_result, dict):
+                    raise RuntimeError("Unexpected imopenlines.dialog.get response: missing result object")
+
+                internal_chat_id = _to_int(dialog_result.get("id") or dialog_result.get("ID"))
+                if internal_chat_id is None:
+                    raise RuntimeError("imopenlines.dialog.get returned empty chat id")
+
+                session_id = _parse_session_id(dialog_result.get("entity_data_1") or dialog_result.get("ENTITY_DATA_1"))
+
+                bitrix_messages: list[dict] = []
+                used_method: str | None = None
+
+                # Prefer full IM history when доступно (gives best context).
+                try:
+                    im_dialog_id = f"chat{internal_chat_id}"
+                    im_data = _call("im.dialog.messages.get", {"DIALOG_ID": im_dialog_id, "LIMIT": 20})
+                    im_result = im_data.get("result")
+                    if isinstance(im_result, dict) and isinstance(im_result.get("messages"), list):
+                        bitrix_messages = im_result["messages"]
+                        used_method = "im.dialog.messages.get"
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("Bitrix IM history is not available (%s). Falling back to Open Lines session history.", exc)
+
+                # Fallback: Open Lines session history (usually доступно with CHAT_ID+SESSION_ID).
+                if not bitrix_messages:
+                    history_params: dict = {"CHAT_ID": internal_chat_id}
+                    if session_id is not None:
+                        history_params["SESSION_ID"] = session_id
+                    history_data = _call("imopenlines.session.history.get", history_params)
+                    history_result = history_data.get("result")
+                    message_map = history_result.get("message") if isinstance(history_result, dict) else None
+                    if isinstance(message_map, dict):
+                        normalized: list[dict] = []
+                        for key, value in message_map.items():
+                            if not isinstance(value, dict):
+                                continue
+                            normalized.append(
+                                {
+                                    "id": value.get("id") or key,
+                                    "text": value.get("text") or "",
+                                    "author_id": value.get("senderid") or value.get("senderId") or value.get("sender_id") or 0,
+                                    "date": value.get("date"),
+                                }
+                            )
+                        # Sort oldest -> newest, then take last N.
+                        normalized.sort(
+                            key=lambda item: (
+                                _parse_iso_datetime(item.get("date")) or datetime.min.replace(tzinfo=UTC),
+                                str(item.get("id") or ""),
+                            )
+                        )
+                        bitrix_messages = normalized[-20:]
+                        used_method = "imopenlines.session.history.get"
+
+                logger.info(
+                    "Fetched %d messages from Bitrix history via %s (chat_id=%s, internal_chat_id=%s, session_id=%s)",
+                    len(bitrix_messages),
+                    used_method or "-",
+                    event.openline_chat_id,
+                    internal_chat_id,
+                    session_id if session_id is not None else "-",
+                )
+
+                existing_texts = {row[1] for row in history_rows}
+                new_messages_count = 0
+
+                client_user_id = event.author_id
+                for msg in bitrix_messages:
+                    msg_text = msg.get("text") or msg.get("TEXT", "")
+                    if not msg_text or msg_text in existing_texts:
+                        continue
+
+                    msg_author_id = str(msg.get("author_id") or msg.get("AUTHOR_ID") or 0)
+                    direction = "in" if client_user_id and msg_author_id == str(client_user_id) else "out"
+
+                    created_at = _parse_iso_datetime(msg.get("date") or msg.get("DATE")) or datetime.now(UTC)
+                    db.add(
+                        Message(
+                            conversation_id=conversation.id,
+                            direction=direction,
+                            text=msg_text,
+                            created_at=created_at,
+                        )
+                    )
+                    existing_texts.add(msg_text)
+                    new_messages_count += 1
+
+                if new_messages_count > 0:
+                    db.flush()
+                    logger.info("Added %d NEW messages from Bitrix for chat %s", new_messages_count, event.openline_chat_id)
+                    history_rows = db.execute(
+                        select(Message.direction, Message.text)
+                        .where(Message.conversation_id == conversation.id)
+                        .order_by(Message.created_at.desc())
+                        .limit(12)
+                    ).all()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to fetch Bitrix chat history: %s", exc)
+
         history: list[tuple[str, str]] = [(row[0], row[1]) for row in reversed(history_rows)]
+
 
         inbound_message = Message(
             conversation_id=conversation.id,
@@ -191,6 +374,20 @@ async def bitrix_events(
         if crm_entity_type and crm_entity_id:
             base_meta["crm_entity_type"] = crm_entity_type
             base_meta["crm_entity_id"] = crm_entity_id
+
+        # Extract subject from lead title if not already known
+        if crm_entity_type == "lead" and crm_entity_id and bitrix_service:
+            if not base_meta.get("subject"):
+                try:
+                    lead_info = bitrix_service.get_lead(crm_entity_id)
+                    if lead_info:
+                        lead_title = lead_info.get("TITLE", "")
+                        subject_from_title = extract_subject_from_title(lead_title)
+                        if subject_from_title:
+                            base_meta["subject"] = subject_from_title
+                            logger.info("Extracted subject '%s' from lead title '%s'", subject_from_title, lead_title)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Failed to extract subject from lead: %s", exc)
 
         orchestrator = DialogOrchestrator(kb_service=kb_service, llm_service=llm_service)
         draft = orchestrator.generate_draft(

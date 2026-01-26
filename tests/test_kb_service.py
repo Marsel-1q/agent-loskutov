@@ -14,6 +14,7 @@ def test_kb_service_parses_public_csv_sheets_and_caches():
         "Шаблоны сообщений": "источник,тип,текст\nwhatsapp,первый контакт,Здравствуйте!\n",
         "faq": "вопрос,ответ\nКак проходит урок?,Онлайн в Zoom.\n",
         "Ссылки на ВК": "предмет,ссылка на вк\nИстория,https://vk.com/test\n",
+        "guide": "правило\nВсегда отвечать на Вы\n",
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -35,7 +36,7 @@ def test_kb_service_parses_public_csv_sheets_and_caches():
 
     snapshot2 = service.get_snapshot()
     assert snapshot2 is snapshot1
-    assert call_count["count"] == 5
+    assert call_count["count"] == 6  # 6 sheets: Цены, Расписание, Шаблоны, faq, Ссылки на ВК, guide
 
 
 def test_kb_service_parses_tariffs_matrix_format():

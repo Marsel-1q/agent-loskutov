@@ -44,6 +44,10 @@ def bitrix_mock():
             )
         if str(request.url).endswith("crm.lead.update.json"):
             return httpx.Response(200, json={"result": True})
+        if str(request.url).endswith("crm.lead.get.json"):
+            return httpx.Response(200, json={"result": {"ID": "123", "TITLE": "Тест - Авито"}})
+        if str(request.url).endswith("imopenlines.dialog.get.json"):
+            return httpx.Response(200, json={"result": {}})
         return httpx.Response(404, json={"error": "UNKNOWN"})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -86,25 +90,30 @@ def test_bitrix_events_publishes_timeline_comment_and_updates_lead_fields(db_ses
             assert body["bitrix_comment_id"] == "777"
             assert body["bitrix_lead_updated"] is True
 
-        assert len(bitrix_mock.seen) == 3
-        url1, data1 = bitrix_mock.seen[0]
-        assert url1.endswith("/crm.timeline.comment.add.json")
-        assert data1["fields[ENTITY_TYPE]"] == "lead"
-        assert data1["fields[ENTITY_ID]"] == "123"
-        assert "Draft-ответ" in data1["fields[COMMENT]"]
-        assert data1["fields[IS_HIDDEN]"] == "Y"
+        assert len(bitrix_mock.seen) == 4
+
+        # First call is crm.lead.get (for subject extraction)
+        url1_new, _data1_new = bitrix_mock.seen[0]
+        assert url1_new.endswith("/crm.lead.get.json")
 
         url2, data2 = bitrix_mock.seen[1]
-        assert url2.endswith("/crm.status.list.json")
-        assert data2["filter[ENTITY_ID]"] == "STATUS"
+        assert url2.endswith("/crm.timeline.comment.add.json")
+        assert data2["fields[ENTITY_TYPE]"] == "lead"
+        assert data2["fields[ENTITY_ID]"] == "123"
+        assert "Draft-ответ" in data2["fields[COMMENT]"]
+        assert data2["fields[IS_HIDDEN]"] == "Y"
 
         url3, data3 = bitrix_mock.seen[2]
-        assert url3.endswith("/crm.lead.update.json")
-        assert data3["id"] == "123"
-        assert data3["fields[UF_STATE]"] == "ASK_EXAM_TYPE"
-        assert data3["fields[UF_NEED_HUMAN]"] == "N"
-        assert data3["fields[UF_PRIORITY]"] == "P4"
-        assert data3["fields[STATUS_ID]"] == "IN_WORK"
+        assert url3.endswith("/crm.status.list.json")
+        assert data3["filter[ENTITY_ID]"] == "STATUS"
+
+        url4, data4 = bitrix_mock.seen[3]
+        assert url4.endswith("/crm.lead.update.json")
+        assert data4["id"] == "123"
+        assert data4["fields[UF_STATE]"] == "ASK_EXAM_TYPE"
+        assert data4["fields[UF_NEED_HUMAN]"] == "N"
+        assert data4["fields[UF_PRIORITY]"] == "P4"
+        assert data4["fields[STATUS_ID]"] == "IN_WORK"
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()

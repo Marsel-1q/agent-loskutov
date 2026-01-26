@@ -107,6 +107,17 @@ def _sanitize_endpoint(value: str) -> str:
     return value.strip().strip("'\"")
 
 
+def oauth_call(
+    *,
+    auth: dict[str, Any],
+    method: str,
+    payload: dict[str, Any],
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    """Call Bitrix REST API using OAuth token from event payload."""
+    return _oauth_call(auth=auth, method=method, payload=payload, timeout_seconds=timeout_seconds)
+
+
 def _oauth_call(
     *,
     auth: dict[str, Any],
@@ -140,6 +151,24 @@ def _oauth_call(
     if not isinstance(parsed, dict):
         raise RuntimeError("Unexpected Bitrix response (not a JSON object)")
     return parsed
+
+
+def extract_openlines_user_code(payload: dict[str, Any]) -> str | None:
+    """Build Open Lines USER_CODE from event payload, if present."""
+    item = _extract_openlines_item(payload)
+    if not item:
+        return None
+
+    connector = _as_dict(item.get("connector") or item.get("CONNECTOR")) or {}
+    # Some payload variants may miss connector.chat_id; fall back to chat.id.
+    if "chat_id" not in connector and "CHAT_ID" not in connector:
+        chat = _as_dict(item.get("chat") or item.get("CHAT")) or {}
+        chat_id = _to_str(chat.get("id") or chat.get("ID"))
+        if chat_id:
+            connector = dict(connector)
+            connector["chat_id"] = chat_id
+
+    return _build_user_code(connector)
 
 
 def resolve_crm_entity_from_openlines(

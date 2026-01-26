@@ -196,19 +196,42 @@ class DialogOrchestrator:
                 history_lines.append(f"{label}: {text}")
             history_block = "\n".join(history_lines) if history_lines else "<нет>"
 
+            # Build FAQ reference block
+            faq_lines: list[str] = []
+            for faq_item in kb_snapshot.faq[:10]:  # Limit to 10 FAQ items
+                faq_lines.append(f"В: {faq_item.question}\nО: {faq_item.answer}")
+            faq_block = "\n\n".join(faq_lines) if faq_lines else "<нет>"
+
+            # Build guide rules block
+            guide_block = "\n".join(f"- {rule}" for rule in kb_snapshot.guide[:15]) if kb_snapshot.guide else ""
+
             context = (
+                "ВАЖНО: Прочитай историю диалога внимательно — клиент мог уже сообщить предмет/экзамен ранее!\n\n"
                 "Состояния FSM:\n"
                 f"- current_state={current_state}\n"
                 f"- response_state={decision.response_state}\n"
                 f"- requirement_state={decision.requirement_state}\n\n"
-                "Факты (meta):\n"
+                "Факты (meta) — уже известные данные о клиенте:\n"
                 f"{updated_meta}\n\n"
                 "Источник:\n"
                 f"{source or '-'}\n\n"
-                "История диалога (последние сообщения, старые→новые):\n"
+                "ИСТОРИЯ ДИАЛОГА (ОБЯЗАТЕЛЬНО учитывать при ответе!):\n"
                 f"{history_block}\n\n"
-                "Обязательный вопрос (последняя строка, дословно):\n"
-                f"{required_question}\n\n"
+                "FAQ (используй эти ответы если вопрос клиента подходит):\n"
+                f"{faq_block}\n\n"
+            )
+            if guide_block:
+                context += f"Правила регламента (СТРОГО СОБЛЮДАТЬ):\n{guide_block}\n\n"
+
+            if required_question.strip():
+                context += (
+                    "Обязательный вопрос (последняя строка, дословно):\n"
+                    f"{required_question}\n\n"
+                )
+            else:
+                context += "В конце вопрос задавать не нужно.\n\n"
+
+            context += (
                 "Текущее входящее сообщение:\n"
                 f"{incoming_text!r}"
             )

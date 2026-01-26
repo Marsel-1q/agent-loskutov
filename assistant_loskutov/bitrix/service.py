@@ -33,7 +33,7 @@ class BitrixService:
                 response.raise_for_status()
                 data = response.json()
         else:
-            response = self._client.post(url, data=payload or {})
+            response = self._client.post(url, data=payload or {}, timeout=self.timeout_seconds)
             response.raise_for_status()
             data = response.json()
 
@@ -121,3 +121,85 @@ class BitrixService:
             self._lead_status_by_name_cache_expires_at = now + cache_ttl_seconds
 
         return self._lead_status_by_name_cache.get(self._normalize_status_name(name))
+
+    def get_lead(self, lead_id: str) -> dict | None:
+        """Get lead by ID, returns dict with TITLE, STATUS_ID, etc.
+        
+        Args:
+            lead_id: Lead ID in Bitrix
+        
+        Returns:
+            Lead dict with fields like TITLE, or None if not found/error
+        """
+        try:
+            data = self.call("crm.lead.get", {"id": lead_id})
+            result = data.get("result")
+            if isinstance(result, dict):
+                return result
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def get_openlines_dialog(self, dialog_id: str) -> dict | None:
+        """Get dialog info including session_id.
+        
+        Args:
+            dialog_id: Format 'chatXXX' or just 'XXX' (chat ID number)
+        
+        Returns:
+            Dialog info dict with session_id, or None if not found/error
+        """
+        try:
+            data = self.call("imopenlines.dialog.get", {"DIALOG_ID": dialog_id})
+            result = data.get("result")
+            if isinstance(result, dict):
+                return result
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def get_chat_history(self, chat_id: int, session_id: int, limit: int = 20) -> list[dict]:
+        """Fetch message history from Bitrix OpenLines.
+        
+        Args:
+            chat_id: Numeric chat ID
+            session_id: Session ID from get_openlines_dialog
+            limit: Max messages to fetch (default 20)
+        
+        Returns:
+            List of message dicts with 'author_id', 'text', 'date' keys
+        """
+        try:
+            data = self.call(
+                "imopenlines.session.history.get",
+                {"CHAT_ID": chat_id, "SESSION_ID": session_id, "LIMIT": limit},
+            )
+            result = data.get("result")
+            if isinstance(result, dict):
+                messages = result.get("messages")
+                if isinstance(messages, list):
+                    return messages
+        except Exception:  # noqa: BLE001
+            pass
+        return []
+
+    def get_dialog_messages(self, dialog_id: str, limit: int = 20) -> list[dict]:
+        """Fetch message history from Bitrix IM using im.dialog.messages.get.
+
+        Args:
+            dialog_id: Dialog ID (e.g. 'chat123')
+            limit: Max messages to fetch (default 20)
+
+        Returns:
+            List of message dicts
+        """
+        data = self.call(
+            "im.dialog.messages.get",
+            {"DIALOG_ID": dialog_id, "LIMIT": limit},
+        )
+        result = data.get("result")
+        if isinstance(result, dict):
+            messages = result.get("messages")
+            if isinstance(messages, list):
+                return messages
+        return []

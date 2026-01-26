@@ -47,7 +47,12 @@ class KnowledgeBaseSnapshot:
     templates: dict[str, dict[str, str]]
     links: dict[str, str]
     vk_links: dict[str, str]
+    guide: list[str] = None  # Conversation rules from guide sheet
+
+    def __post_init__(self) -> None:
+        if self.guide is None:
+            object.__setattr__(self, "guide", [])
 
     @classmethod
     def empty(cls) -> "KnowledgeBaseSnapshot":
-        return cls(tariffs=[], prices=[], schedule=[], faq=[], templates={}, links={}, vk_links={})
+        return cls(tariffs=[], prices=[], schedule=[], faq=[], templates={}, links={}, vk_links={}, guide=[])

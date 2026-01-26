@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from assistant_loskutov.core.settings import get_settings
+from assistant_loskutov.core.http_client import get_http_client
 from assistant_loskutov.bitrix.service import BitrixService
 from assistant_loskutov.kb.service import KnowledgeBaseService
 from assistant_loskutov.llm.openai_service import OpenAIConfig, OpenAIService
@@ -21,6 +22,7 @@ def get_kb_service() -> KnowledgeBaseService | None:
         sheet_templates_name=settings.kb_sheet_templates_name,
         sheet_faq_name=settings.kb_sheet_faq_name,
         sheet_links_name=settings.kb_sheet_links_name,
+        client=get_http_client(),
     )
 
 
@@ -46,4 +48,5 @@ def get_bitrix_service() -> BitrixService | None:
     return BitrixService(
         settings.bitrix_webhook_url,
         timeout_seconds=settings.bitrix_timeout_seconds,
+        client=get_http_client(),
     )

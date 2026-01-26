@@ -22,6 +22,9 @@ def question_for_state(state: str, *, meta: dict | None = None) -> str:
         if "уч" in role:
             return "Подскажите, пожалуйста, как Вы подписаны в ВК и какой номер телефона привязан к WhatsApp?"
         return "Подскажите, пожалуйста, как Вы подписаны в ВК и какой номер телефона привязан к WhatsApp?"
+    if state == "DONE":
+        # Nothing to ask when all requirements are satisfied.
+        return ""
     return "Подскажите, чем могу помочь?"
 
 
@@ -34,15 +37,41 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
 
     if not lines:
         return required_question
+    if not required_question.strip():
+        return "\n".join(lines).rstrip()
+
+    # Check if the required question (or similar) already exists ANYWHERE in the text
+    # This prevents duplicates when LLM rephrases the question slightly
+    def _normalize(value: str) -> str:
+        return value.strip().lower().rstrip("!?.,")
+
+    full_text_normalized = _normalize(text)
+    required_normalized = _normalize(required_question)
+    
+    # Key phrases that indicate the question is already asked
+    key_phrases = [
+        "родителем или учеником",
+        "какому экзамену готовитесь",
+        "какое время вам удобно",
+        "по какому предмету",
+        "как вы подписаны в вк",
+        "фамилию и имя ребенка",
+        "дайте знать",
+    ]
+    
+    # Check if required question or its key phrase is in the text
+    if required_normalized in full_text_normalized:
+        return "\n".join(lines).rstrip()
+    
+    for phrase in key_phrases:
+        if phrase in required_normalized and phrase in full_text_normalized:
+            return "\n".join(lines).rstrip()
 
     last_line = lines[-1].strip()
     if last_line == required_question:
         return "\n".join(lines).rstrip()
 
-    def _normalize(value: str) -> str:
-        return value.strip().rstrip("!?.,")
-
-    if required_question in last_line or _normalize(last_line) == _normalize(required_question):
+    if required_question in last_line or _normalize(last_line) == required_normalized:
         lines[-1] = required_question
         return "\n".join(lines).rstrip()
 
