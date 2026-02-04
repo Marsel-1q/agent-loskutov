@@ -84,7 +84,7 @@ class MessageDedup(Base):
     __tablename__ = "message_dedup"
 
     id: Mapped[str] = mapped_column(sa.String(36), primary_key=True, default=_uuid_str)
-    openline_chat_id: Mapped[str] = mapped_column(sa.String(128), index=True)
+    entity_id: Mapped[str] = mapped_column(sa.String(128), index=True)  # lead_id or deal_id
     text_hash: Mapped[str] = mapped_column(sa.String(64))  # SHA256 hash of text
     
     created_at: Mapped[datetime] = mapped_column(
@@ -94,6 +94,6 @@ class MessageDedup(Base):
     )
 
     __table_args__ = (
-        sa.UniqueConstraint("openline_chat_id", "text_hash", name="uq_dedup_chat_text"),
+        sa.UniqueConstraint("entity_id", "text_hash", name="uq_dedup_entity_text"),
     )
 

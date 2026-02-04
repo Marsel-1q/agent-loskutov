@@ -132,11 +132,13 @@ async def bitrix_events(
     # =========================================================================
     # CROSS-EVENT DEDUPLICATION
     # Bitrix may send same message via multiple event types (OpenLines + CRM Activity).
-    # We use INSERT with unique constraint to atomically prevent duplicate processing.
+    # We use entity_id (lead/deal ID) as the key since it's consistent across event types.
+    # Fallback to openline_chat_id if entity not resolved.
     # =========================================================================
+    dedup_entity_id = crm_entity_id or event.lead_id or event.openline_chat_id
     text_hash = hashlib.sha256(event.text.encode("utf-8")).hexdigest()[:32]
     dedup_record = MessageDedup(
-        openline_chat_id=event.openline_chat_id,
+        entity_id=dedup_entity_id,
         text_hash=text_hash,
     )
     try:
@@ -145,8 +147,8 @@ async def bitrix_events(
     except IntegrityError:
         db.rollback()
         logger.info(
-            "Cross-event duplicate detected (chat_id=%s, text_hash=%s)",
-            event.openline_chat_id,
+            "Cross-event duplicate detected (entity_id=%s, text_hash=%s)",
+            dedup_entity_id,
             text_hash,
         )
         return BitrixEventOut(status="ok", duplicate=True)
