@@ -67,63 +67,29 @@ async def bitrix_events(
     crm_entity_id: str | None = None
     db_error: str | None = None
 
+    # =========================================================================
+    # SKIP CRM ACTIVITY EVENTS
+    # Bitrix sends both CRM Activity and OpenLines events for the same message.
+    # CRM Activity contains system text, OpenLines contains actual client text.
+    # We process only OpenLines to avoid duplicates.
+    # =========================================================================
     if is_crm_activity_event(payload):
-        if bitrix_service is None:
-            return BitrixEventOut(status="ok", bitrix_error="Bitrix is not configured (BITRIX_WEBHOOK_URL is empty)")
+        logger.info("Skipping CRM Activity event - processing only OpenLines events")
+        return BitrixEventOut(status="ok")
 
-        activity_id = extract_crm_activity_id(payload)
-        if not activity_id:
-            raise HTTPException(status_code=400, detail="Missing CRM activity ID in event payload")
-
-        try:
-            activity_response = bitrix_service.call("crm.activity.get", {"id": activity_id})
-        except Exception as exc:  # noqa: BLE001
-            return BitrixEventOut(status="ok", bitrix_error=str(exc))
-
-        activity = activity_response.get("result")
-        if not isinstance(activity, dict):
-            return BitrixEventOut(status="ok", bitrix_error="Unexpected crm.activity.get response: missing result")
-
-        if not is_openlines_activity(activity):
-            return BitrixEventOut(status="ok")
-
-        if not is_incoming_activity(activity):
-            logger.info("Ignoring outgoing CRM activity %s", activity_id)
-            return BitrixEventOut(status="ok")
-
-        owner_type_id, owner_id = extract_activity_owner(activity)
-        if owner_type_id != "1" or not owner_id:
-            return BitrixEventOut(status="ok")
-
-        incoming_text = extract_activity_text(activity)
-        if not incoming_text:
-            return BitrixEventOut(status="ok")
-
-        external_message_id = compute_activity_external_id(activity, activity_id)
-        event = normalize_bitrix_event(
-            {
-                "openline_chat_id": f"lead-{owner_id}",
-                "text": incoming_text,
-                "external_message_id": external_message_id,
-                "lead_id": owner_id,
-                "source": "bitrix_crm_activity",
-            }
-        )
-        crm_entity_type = "lead"
-        crm_entity_id = owner_id
-    else:
-        event = normalize_bitrix_event(payload)
-        resolved = resolve_crm_entity_from_openlines(
-            payload,
-            bitrix_service=bitrix_service,
-            timeout_seconds=settings.bitrix_timeout_seconds,
-        )
-        if resolved:
-            crm_entity_type = resolved.entity_type
-            crm_entity_id = resolved.entity_id
-        if event.lead_id:
-            crm_entity_type = crm_entity_type or "lead"
-            crm_entity_id = crm_entity_id or event.lead_id
+    # Process OpenLines events only
+    event = normalize_bitrix_event(payload)
+    resolved = resolve_crm_entity_from_openlines(
+        payload,
+        bitrix_service=bitrix_service,
+        timeout_seconds=settings.bitrix_timeout_seconds,
+    )
+    if resolved:
+        crm_entity_type = resolved.entity_type
+        crm_entity_id = resolved.entity_id
+    if event.lead_id:
+        crm_entity_type = crm_entity_type or "lead"
+        crm_entity_id = crm_entity_id or event.lead_id
 
     if not event.is_external:
         logger.info("Ignoring non-external message (author_id=%s, chat_id=%s)", event.author_id, event.openline_chat_id)
