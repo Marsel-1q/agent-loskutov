@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import UTC, datetime
 
@@ -24,7 +25,7 @@ from assistant_loskutov.bitrix.openlines import extract_openlines_user_code, oau
 from assistant_loskutov.bitrix.service import BitrixService
 from assistant_loskutov.core.deps import get_bitrix_service, get_kb_service, get_llm_service
 from assistant_loskutov.core.settings import get_settings
-from assistant_loskutov.db.models import Conversation, Message
+from assistant_loskutov.db.models import Conversation, Message, MessageDedup
 from assistant_loskutov.db.session import get_db_session
 from assistant_loskutov.dialog.handoff import detect_handoff_reason
 from assistant_loskutov.dialog.lead_stage import compute_lead_stage_name
@@ -127,6 +128,28 @@ async def bitrix_events(
     if not event.is_external:
         logger.info("Ignoring non-external message (author_id=%s, chat_id=%s)", event.author_id, event.openline_chat_id)
         return BitrixEventOut(status="ok")
+
+    # =========================================================================
+    # CROSS-EVENT DEDUPLICATION
+    # Bitrix may send same message via multiple event types (OpenLines + CRM Activity).
+    # We use INSERT with unique constraint to atomically prevent duplicate processing.
+    # =========================================================================
+    text_hash = hashlib.sha256(event.text.encode("utf-8")).hexdigest()[:32]
+    dedup_record = MessageDedup(
+        openline_chat_id=event.openline_chat_id,
+        text_hash=text_hash,
+    )
+    try:
+        db.add(dedup_record)
+        db.flush()  # Try to insert — will fail if duplicate exists
+    except IntegrityError:
+        db.rollback()
+        logger.info(
+            "Cross-event duplicate detected (chat_id=%s, text_hash=%s)",
+            event.openline_chat_id,
+            text_hash,
+        )
+        return BitrixEventOut(status="ok", duplicate=True)
 
     draft = None
     conversation = None

@@ -73,3 +73,27 @@ class Message(Base):
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
 
+
+class MessageDedup(Base):
+    """Cross-event deduplication table.
+    
+    Bitrix can send same message via multiple event types (OpenLines, CRM Activity).
+    This table stores dedup keys to prevent processing same message twice.
+    Keys auto-expire via cleanup job (or manual DELETE WHERE created_at < now() - interval '1 hour').
+    """
+    __tablename__ = "message_dedup"
+
+    id: Mapped[str] = mapped_column(sa.String(36), primary_key=True, default=_uuid_str)
+    openline_chat_id: Mapped[str] = mapped_column(sa.String(128), index=True)
+    text_hash: Mapped[str] = mapped_column(sa.String(64))  # SHA256 hash of text
+    
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        sa.UniqueConstraint("openline_chat_id", "text_hash", name="uq_dedup_chat_text"),
+    )
+

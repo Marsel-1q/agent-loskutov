@@ -202,8 +202,8 @@ class DialogOrchestrator:
                 faq_lines.append(f"В: {faq_item.question}\nО: {faq_item.answer}")
             faq_block = "\n\n".join(faq_lines) if faq_lines else "<нет>"
 
-            # Build guide rules block
-            guide_block = "\n".join(f"- {rule}" for rule in kb_snapshot.guide[:15]) if kb_snapshot.guide else ""
+            # NOTE: Правила регламента (guide) теперь в system prompt LLM, 
+            # не читаем из Google Sheets — они статичны и версионируемы в коде
 
             context = (
                 "ВАЖНО: Прочитай историю диалога внимательно — клиент мог уже сообщить предмет/экзамен ранее!\n\n"
@@ -220,8 +220,6 @@ class DialogOrchestrator:
                 "FAQ (используй эти ответы если вопрос клиента подходит):\n"
                 f"{faq_block}\n\n"
             )
-            if guide_block:
-                context += f"Правила регламента (СТРОГО СОБЛЮДАТЬ):\n{guide_block}\n\n"
 
             if required_question.strip():
                 context += (

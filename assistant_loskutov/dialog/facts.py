@@ -43,6 +43,16 @@ _TRIAL_CONTEXT = re.compile(r"\b(пробн(ый|ого|ом)?|пробник|б
 _YES = re.compile(r"\b(да|давайте|хочу|хотим|можно|соглас(ен|на)|запишите)\b", re.IGNORECASE)
 _NO = re.compile(r"\b(нет|не надо|не нужно|не хочу|не интересно|неинтересно)\b", re.IGNORECASE)
 _THINKING = re.compile(r"\b(подума(ю|ем)|позже|потом|пока не знаю|возможно)\b", re.IGNORECASE)
+_PAUSE_INTENT = re.compile(
+    r"\b("
+    r"подума(ю|ем)|позже|потом|пока не знаю|возможно|"
+    r"уточню?|уточним|спрошу?|посоветуюсь|посовещаюсь|"
+    r"не\s*сейчас|чуть\s*позже|перезвон|на\s*связи|"
+    r"напишу\s*позже|дам\s*знать|свяжусь"
+    r")\b",
+    re.IGNORECASE,
+)
+_CONFIRM_LATER = re.compile(r"\b(дам знать|свяжусь|напишу|позвоню|отпишусь)\b", re.IGNORECASE)
 _RE_TIME = re.compile(r"\b([01]?\d|2[0-3]):[0-5]\d\b")
 _RE_CLEAN = re.compile(r"[^a-zа-яё0-9\s]", re.IGNORECASE)
 _RE_INDIVIDUAL = re.compile(r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую))?)\b", re.IGNORECASE)
@@ -133,6 +143,25 @@ def extract_grade(text: str) -> int | None:
     if 5 <= grade <= 11:
         return grade
     return None
+
+
+def extract_pause_intent(text: str) -> str | None:
+    """Определяет, хочет ли клиент взять паузу.
+    
+    Returns:
+        'thinking' — клиент думает ('подумаю', 'пока не знаю')
+        'later' — отложит на потом ('позже', 'не сейчас')
+        'confirm_later' — обещает связаться ('напишу', 'дам знать')
+        None — нет сигнала паузы
+    """
+    if not _PAUSE_INTENT.search(text):
+        return None
+    
+    if _CONFIRM_LATER.search(text):
+        return "confirm_later"
+    if re.search(r"\b(позже|потом|не\s*сейчас|чуть\s*позже)\b", text, re.IGNORECASE):
+        return "later"
+    return "thinking"
 
 
 def message_has_greeting(text: str) -> bool:
@@ -244,5 +273,9 @@ def extract_facts(text: str) -> dict[str, str]:
     grade = extract_grade(text)
     if grade is not None:
         facts["grade"] = str(grade)
+
+    pause_intent = extract_pause_intent(text)
+    if pause_intent:
+        facts["pause_intent"] = pause_intent
 
     return facts

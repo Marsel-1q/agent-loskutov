@@ -349,31 +349,28 @@ def compose_base_draft(
         asked_price = any(keyword in lowered for keyword in ["цена", "стоимость", "сколько"])
         asked_schedule = any(keyword in lowered for keyword in ["расписание", "когда", "время", "дни"])
 
-        if not parts:
-            if asked_price or asked_schedule:
-                parts.append("Да, конечно)")
-            else:
-                parts.append("Хорошо, подскажу)")
+        # НЕ добавляем захардкоженные вступительные фразы — LLM сам естественно ответит
+        # Добавляем только конкретную информацию (цены, расписание)
 
         if asked_price:
             if not subject and not exam_type:
                 parts.append(
-                    "Подскажу по ценам. Для начала уточню: нужна подготовка к ЕГЭ или ОГЭ и по какому предмету?"
+                    "Для точной цены уточню: к ЕГЭ или ОГЭ готовитесь и по какому предмету?"
                 )
             elif subject and not exam_type:
-                parts.append(f"Подскажу по ценам по предмету {subject}. Уточните, готовитесь к ЕГЭ или ОГЭ?")
+                parts.append(f"По {subject} уточню: готовитесь к ЕГЭ или ОГЭ?")
             elif price_text:
                 parts.append(price_text)
             elif tariffs:
                 parts.append(tariffs)
             else:
-                parts.append("Пока не вижу точную стоимость по вашему запросу в таблице, могу уточнить и вернуться.")
+                parts.append("Пока не вижу точную стоимость по вашему запросу, уточню и вернусь.")
 
         if asked_schedule:
             if schedule:
                 parts.append(schedule)
             else:
-                parts.append("Пока не вижу расписание по вашему запросу в таблице, могу уточнить и вернуться.")
+                parts.append("Расписание уточню и напишу.")
 
         if not asked_price and not asked_schedule:
             faq_answer = _find_faq_answer(kb, incoming_text)
@@ -385,19 +382,19 @@ def compose_base_draft(
 
     if requirement_state == "INVITE_TRIAL":
         parts.append(
-            "Могу пригласить Вас на бесплатный пробный урок, чтобы понять текущий уровень и составить план подготовки."
+            "Могу пригласить Вас на бесплатный пробный урок — это групповой вебинар, "
+            "где я расскажу, как проходит подготовка, и проведу мини-мастер-класс."
         )
         if trial_slots and subject:
-            parts.append(f"По предмету {subject} сейчас есть свободные варианты времени: {trial_slots}.")
+            parts.append(f"По {subject} сейчас есть свободные слоты: {trial_slots}.")
     elif requirement_state == "ASK_ROLE":
         trial_time_value = meta.get("trial_time")
         trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
         if trial_time:
-            parts.append(f"Отлично, записываем на {trial_time}!")
+            parts.append(f"Записываю на {trial_time})")
         parts.append(
-            "Отлично, договорились!\n\n"
-            "Перед тем как я пришлю ссылку для продолжения общения, хочу уточнить: "
-            "я сейчас общаюсь с родителем или учеником?"
+            "Перед тем как пришлю ссылку для продолжения общения, хочу уточнить: "
+            "общаюсь с родителем или учеником?"
         )
     elif requirement_state == "SEND_VK_LINK":
         role_value = meta.get("role")
@@ -417,5 +414,15 @@ def compose_base_draft(
             )
         else:
             parts.append(f"{vk_url}\n\nНапишите, пожалуйста, туда, и я продолжу.")
+    elif requirement_state == "PAUSE":
+        # Клиент хочет паузу — мягкий ответ без давления
+        pause_intent = meta.get("pause_intent", "thinking")
+        if pause_intent == "confirm_later":
+            parts.append("Хорошо, буду ждать)")
+        elif pause_intent == "later":
+            parts.append("Хорошо, напишите, когда определитесь)")
+        else:  # thinking
+            parts.append("Хорошо, подумайте) Напишите, когда определитесь — буду рад(а) помочь!")
 
     return "\n\n".join(part for part in parts if part.strip())
+

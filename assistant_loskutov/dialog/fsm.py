@@ -11,6 +11,7 @@ STATE_INVITE_TRIAL = "INVITE_TRIAL"
 STATE_ASK_ROLE = "ASK_ROLE"
 STATE_SEND_VK_LINK = "SEND_VK_LINK"
 STATE_DONE = "DONE"
+STATE_PAUSE = "PAUSE"
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class FSMDecision:
     requirement_state: str
     stored_state_after: str
     need_answer_faq: bool
+    skip_funnel: bool = False  # True когда не нужно пушить клиента по воронке
 
 
 def _has_exam_and_subject(meta: dict[str, Any]) -> bool:
@@ -29,8 +31,23 @@ def _vk_sent(meta: dict[str, Any]) -> bool:
     return bool(meta.get("vk_link_sent"))
 
 
+def _has_pause_intent(meta: dict[str, Any]) -> bool:
+    """Проверяет, хочет ли клиент взять паузу."""
+    return meta.get("pause_intent") in {"thinking", "later", "confirm_later"}
+
+
 def decide_fsm(current_state: str, meta: dict[str, Any], *, has_question: bool) -> FSMDecision:
     need_answer_faq = has_question or current_state == STATE_FAQ_ANSWERING
+    
+    # Если клиент хочет паузу — не пушим по воронке
+    if _has_pause_intent(meta):
+        return FSMDecision(
+            response_state=STATE_PAUSE,
+            requirement_state=STATE_PAUSE,
+            stored_state_after=current_state,  # Сохраняем текущее состояние для продолжения позже
+            need_answer_faq=need_answer_faq,
+            skip_funnel=True,
+        )
 
     if not _has_exam_and_subject(meta):
         requirement = STATE_ASK_EXAM_TYPE
@@ -54,4 +71,6 @@ def decide_fsm(current_state: str, meta: dict[str, Any], *, has_question: bool) 
         requirement_state=requirement,
         stored_state_after=stored_state_after,
         need_answer_faq=need_answer_faq,
+        skip_funnel=False,
     )
+

@@ -25,6 +25,9 @@ def question_for_state(state: str, *, meta: dict | None = None) -> str:
     if state == "DONE":
         # Nothing to ask when all requirements are satisfied.
         return ""
+    if state == "PAUSE":
+        # Клиент хочет паузу — не задаём вопросов, даём пространство
+        return ""
     return "Подскажите, чем могу помочь?"
 
 
@@ -57,6 +60,8 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
         "как вы подписаны в вк",
         "фамилию и имя ребенка",
         "дайте знать",
+        "когда определитесь",
+        "буду ждать",
     ]
     
     # Check if required question or its key phrase is in the text
