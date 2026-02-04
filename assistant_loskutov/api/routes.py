@@ -130,22 +130,35 @@ async def bitrix_events(
         return BitrixEventOut(status="ok")
 
     # =========================================================================
-    # CROSS-EVENT DEDUPLICATION
+    # CROSS-EVENT DEDUPLICATION (ATOMIC)
     # Bitrix may send same message via multiple event types (OpenLines + CRM Activity).
-    # We use entity_id (lead/deal ID) as the key since it's consistent across event types.
-    # Fallback to openline_chat_id if entity not resolved.
+    # Uses INSERT ON CONFLICT to atomically check-and-insert (works on both PostgreSQL and SQLite).
+    # RETURNING id is NULL if row already existed (conflict).
     # =========================================================================
-    dedup_entity_id = crm_entity_id or event.lead_id or event.openline_chat_id
+    import uuid
+    from sqlalchemy import text as sql_text
+    
+    dedup_entity_id = str(crm_entity_id or event.lead_id or event.openline_chat_id)
     text_hash = hashlib.sha256(event.text.encode("utf-8")).hexdigest()[:32]
-    dedup_record = MessageDedup(
-        entity_id=dedup_entity_id,
-        text_hash=text_hash,
+    
+    result = db.execute(
+        sql_text("""
+            INSERT INTO message_dedup (id, entity_id, text_hash, created_at)
+            VALUES (:id, :entity_id, :text_hash, :created_at)
+            ON CONFLICT (entity_id, text_hash) DO NOTHING
+            RETURNING id
+        """),
+        {
+            "id": str(uuid.uuid4()),
+            "entity_id": dedup_entity_id,
+            "text_hash": text_hash,
+            "created_at": datetime.now(UTC),
+        }
     )
-    try:
-        db.add(dedup_record)
-        db.flush()  # Try to insert — will fail if duplicate exists
-    except IntegrityError:
-        db.rollback()
+    inserted_row = result.fetchone()
+    db.commit()  # Commit to make visible to other concurrent transactions
+    
+    if inserted_row is None:
         logger.info(
             "Cross-event duplicate detected (entity_id=%s, text_hash=%s)",
             dedup_entity_id,
