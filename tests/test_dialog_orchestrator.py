@@ -299,6 +299,40 @@ def test_orchestrator_does_not_repeat_greeting_when_already_greeted():
     assert not result.draft_text.lstrip().lower().startswith("здравствуйте")
 
 
+def test_orchestrator_uses_client_history_facts_before_fsm():
+    kb = KnowledgeBaseSnapshot(tariffs=[], prices=[], schedule=[], faq=[], templates={}, links={}, vk_links={})
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    result = orchestrator.generate_draft(
+        "Сколько стоит занятие?",
+        current_state="NEW",
+        meta={},
+        source="telegrambot",
+        history=[
+            ("in", "Нужна подготовка к ЕГЭ по истории"),
+            ("out", "Хорошо, понял Вас"),
+        ],
+    )
+    assert result.meta.get("exam_type") == "ЕГЭ"
+    assert result.meta.get("subject") == "история"
+    assert result.stored_state == "INVITE_TRIAL"
+
+
+def test_orchestrator_does_not_extract_facts_from_assistant_history():
+    kb = KnowledgeBaseSnapshot(tariffs=[], prices=[], schedule=[], faq=[], templates={}, links={}, vk_links={})
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    result = orchestrator.generate_draft(
+        "Сколько стоит занятие?",
+        current_state="NEW",
+        meta={},
+        source="telegrambot",
+        history=[("out_draft", "Подскажите, к какому экзамену готовитесь — ЕГЭ или ОГЭ?")],
+    )
+    assert result.meta.get("exam_type") is None
+    assert result.stored_state == "ASK_EXAM_TYPE"
+
+
 @dataclass
 class _StubLLM:
     last_context: str | None = None
@@ -343,3 +377,24 @@ def test_orchestrator_passes_history_to_llm_context():
     assert "Старое сообщение клиента" in llm.last_context
     assert "Старый draft" in llm.last_context
     assert result.draft_text.rstrip().endswith("?")
+
+
+def test_orchestrator_marks_manager_role_in_llm_context():
+    kb = KnowledgeBaseSnapshot(tariffs=[], prices=[], schedule=[], faq=[], templates={}, links={}, vk_links={})
+    llm = _StubLLM()
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb), llm_service=llm)  # type: ignore[arg-type]
+
+    result = orchestrator.generate_draft(
+        "Сколько стоит занятие?",
+        current_state="NEW",
+        meta={},
+        source="telegrambot",
+        history=[
+            ("in", "Клиент: Добрый день"),
+            ("out", "Менеджер ответил вручную"),
+            ("out_draft", "Старый draft"),
+        ],
+    )
+    assert result.llm_used is True
+    assert llm.last_context is not None
+    assert "Менеджер: Менеджер ответил вручную" in llm.last_context

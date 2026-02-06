@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from assistant_loskutov.bitrix.service import BitrixService
@@ -16,7 +16,12 @@ from assistant_loskutov.db.session import get_db_session
 from assistant_loskutov.main import app
 
 
-def _openlines_form_payload(*, chat_id: str = "6007426762", message_id: str = "29") -> dict[str, str]:
+def _openlines_form_payload(
+    *,
+    chat_id: str = "6007426762",
+    message_id: str = "29",
+    text: str = "Здарова",
+) -> dict[str, str]:
     return {
         "event": "ONOPENLINEMESSAGEADD",
         "data[DATA][connector][connector_id]": "telegrambot",
@@ -24,7 +29,24 @@ def _openlines_form_payload(*, chat_id: str = "6007426762", message_id: str = "2
         "data[DATA][connector][chat_id]": chat_id,
         "data[DATA][connector][user_id]": "11",
         "data[DATA][message][id]": message_id,
-        "data[DATA][message][text]": "Здарова",
+        "data[DATA][message][text]": text,
+    }
+
+
+def _openlines_form_payload_indexed(
+    *,
+    chat_id: str = "6007426762",
+    message_id: str = "29",
+    text: str = "Здарова",
+) -> dict[str, str]:
+    return {
+        "event": "ONOPENLINEMESSAGEADD",
+        "data[DATA][0][connector][connector_id]": "telegrambot",
+        "data[DATA][0][connector][line_id]": "1",
+        "data[DATA][0][connector][chat_id]": chat_id,
+        "data[DATA][0][connector][user_id]": "11",
+        "data[DATA][0][message][id]": message_id,
+        "data[DATA][0][message][text]": text,
     }
 
 
@@ -42,6 +64,22 @@ def test_openlines_event_parsing_creates_messages(client, db_sessionmaker):
         assert conversation is not None
         assert conversation.source == "telegrambot"
 
+        message = db.scalar(
+            select(Message).where(Message.external_message_id == "ol:telegrambot:1:6007426762:29").limit(1)
+        )
+        assert message is not None
+        assert message.direction == "in"
+        assert message.text == "Здарова"
+
+
+def test_openlines_event_parsing_creates_messages_from_indexed_form_payload(client, db_sessionmaker):
+    response = client.post("/bitrix/events", data=_openlines_form_payload_indexed())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["duplicate"] is False
+
+    with db_sessionmaker() as db:
         message = db.scalar(
             select(Message).where(Message.external_message_id == "ol:telegrambot:1:6007426762:29").limit(1)
         )
@@ -189,5 +227,66 @@ def test_openlines_event_is_idempotent_by_message_id(db_sessionmaker, bitrix_moc
             response2 = client.post("/bitrix/events", data=payload)
             assert response2.status_code == 200
             assert response2.json()["duplicate"] is True
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_openlines_history_sync_is_idempotent_by_bitrix_message_id(db_sessionmaker, bitrix_mock):
+    def _override_get_db_session():
+        db: Session = db_sessionmaker()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db_session] = _override_get_db_session
+    app.dependency_overrides[get_kb_service] = lambda: None
+    app.dependency_overrides[get_llm_service] = lambda: None
+    app.dependency_overrides[get_bitrix_service] = lambda: bitrix_mock.service
+
+    try:
+        with TestClient(app) as client:
+            response1 = client.post("/bitrix/events", data=_openlines_form_payload(message_id="101", text="Привет 1"))
+            assert response1.status_code == 200
+            assert response1.json()["duplicate"] is False
+
+            response2 = client.post("/bitrix/events", data=_openlines_form_payload(message_id="102", text="Привет 2"))
+            assert response2.status_code == 200
+            assert response2.json()["duplicate"] is False
+
+        with db_sessionmaker() as db:
+            history_count = db.scalar(
+                select(func.count())
+                .select_from(Message)
+                .where(Message.external_message_id == "bxhist:2024:1")
+            )
+            assert history_count == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_openlines_indexed_payload_resolves_user_code_for_bitrix_calls(db_sessionmaker, bitrix_mock):
+    def _override_get_db_session():
+        db: Session = db_sessionmaker()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db_session] = _override_get_db_session
+    app.dependency_overrides[get_kb_service] = lambda: None
+    app.dependency_overrides[get_llm_service] = lambda: None
+    app.dependency_overrides[get_bitrix_service] = lambda: bitrix_mock.service
+
+    try:
+        with TestClient(app) as client:
+            response = client.post("/bitrix/events", data=_openlines_form_payload_indexed(message_id="88", text="Добрый день"))
+            assert response.status_code == 200
+            assert response.json()["status"] == "ok"
+
+        assert bitrix_mock.seen
+        url, data = bitrix_mock.seen[0]
+        assert url.endswith("/imopenlines.dialog.get.json")
+        assert data["USER_CODE"] == "telegrambot|1|6007426762|11"
     finally:
         app.dependency_overrides.clear()

@@ -43,6 +43,18 @@ class DialogOrchestrator:
         history: Sequence[tuple[str, str]] | None = None,
     ) -> DraftResult:
         updated_meta: dict[str, Any] = dict(meta or {})
+
+        # Use client history to recover facts that may have been provided before
+        # the current message (for example, when manager replied manually in Bitrix).
+        if history:
+            for direction, text in history:
+                if direction != "in" or not isinstance(text, str) or not text.strip():
+                    continue
+                for key, value in extract_facts(text).items():
+                    if key not in updated_meta:
+                        updated_meta[key] = value
+
+        # Facts from the current client message have the highest priority.
         updated_meta.update(extract_facts(incoming_text))
 
         def parse_grade(value: Any) -> int | None:
@@ -191,8 +203,13 @@ class DialogOrchestrator:
         if self._llm_service is not None:
             required_question = question_for_state(decision.requirement_state, meta=updated_meta)
             history_lines: list[str] = []
-            for direction, text in list(history or [])[-12:]:
-                label = "Клиент" if direction == "in" else "Ассистент (draft)"
+            for direction, text in list(history or [])[-15:]:
+                if direction == "in":
+                    label = "Клиент"
+                elif direction == "out_draft":
+                    label = "Ассистент (draft)"
+                else:
+                    label = "Менеджер"
                 history_lines.append(f"{label}: {text}")
             history_block = "\n".join(history_lines) if history_lines else "<нет>"
 

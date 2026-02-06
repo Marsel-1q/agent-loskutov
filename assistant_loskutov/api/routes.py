@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
@@ -106,7 +106,18 @@ async def bitrix_events(
     
     dedup_entity_id = str(crm_entity_id or event.lead_id or event.openline_chat_id)
     text_hash = hashlib.sha256(event.text.encode("utf-8")).hexdigest()[:32]
-    
+
+    dedup_cutoff = datetime.now(UTC) - timedelta(hours=24)
+    db.execute(
+        sql_text(
+            """
+            DELETE FROM message_dedup
+            WHERE created_at < :cutoff
+            """
+        ),
+        {"cutoff": dedup_cutoff},
+    )
+
     result = db.execute(
         sql_text("""
             INSERT INTO message_dedup (id, entity_id, text_hash, created_at)
@@ -149,7 +160,6 @@ async def bitrix_events(
                 return BitrixEventOut(status="ok", duplicate=True)
 
         # Additional deduplication: check if same text was received in last 10 seconds
-        from datetime import timedelta
         recent_cutoff = datetime.now(UTC) - timedelta(seconds=10)
         existing_text_match = db.scalar(
             select(Message.id)
@@ -194,7 +204,7 @@ async def bitrix_events(
             select(Message.direction, Message.text)
             .where(Message.conversation_id == conversation.id)
             .order_by(Message.created_at.desc())
-            .limit(12)
+            .limit(15)
         ).all()
 
         # Always try to sync with Bitrix OpenLines API to get operator replies sent
@@ -327,28 +337,57 @@ async def bitrix_events(
                     session_id if session_id is not None else "-",
                 )
 
-                existing_texts = {row[1] for row in history_rows}
+                existing_external_ids = {
+                    row[0]
+                    for row in db.execute(
+                        select(Message.external_message_id)
+                        .where(Message.conversation_id == conversation.id, Message.external_message_id.is_not(None))
+                    ).all()
+                    if row[0]
+                }
                 new_messages_count = 0
-
-                client_user_id = event.author_id
+                client_user_id = str(event.author_id) if event.author_id else None
+                event_message_tail = (
+                    event.external_message_id.split(":")[-1].strip()
+                    if event.external_message_id and ":" in event.external_message_id
+                    else event.external_message_id
+                )
                 for msg in bitrix_messages:
-                    msg_text = msg.get("text") or msg.get("TEXT", "")
-                    if not msg_text or msg_text in existing_texts:
+                    msg_text_raw = msg.get("text") or msg.get("TEXT", "")
+                    msg_text = str(msg_text_raw).strip() if msg_text_raw is not None else ""
+                    if not msg_text:
                         continue
 
-                    msg_author_id = str(msg.get("author_id") or msg.get("AUTHOR_ID") or 0)
-                    direction = "in" if client_user_id and msg_author_id == str(client_user_id) else "out"
+                    msg_id_raw = msg.get("id") or msg.get("ID")
+                    msg_id = str(msg_id_raw).strip() if msg_id_raw is not None and str(msg_id_raw).strip() else None
+                    history_external_id = f"bxhist:{internal_chat_id}:{msg_id}" if msg_id else None
+                    if history_external_id and history_external_id in existing_external_ids:
+                        continue
+
+                    msg_author_id = str(msg.get("author_id") or msg.get("AUTHOR_ID") or 0).strip()
+                    direction = "in" if client_user_id and msg_author_id == client_user_id else "out"
+
+                    # Avoid duplicating the currently processed inbound message from history sync.
+                    if (
+                        direction == "in"
+                        and msg_id
+                        and event_message_tail
+                        and msg_id == event_message_tail
+                    ):
+                        continue
 
                     created_at = _parse_iso_datetime(msg.get("date") or msg.get("DATE")) or datetime.now(UTC)
                     db.add(
                         Message(
                             conversation_id=conversation.id,
                             direction=direction,
+                            external_message_id=history_external_id,
                             text=msg_text,
                             created_at=created_at,
                         )
                     )
-                    existing_texts.add(msg_text)
+                    if history_external_id:
+                        existing_external_ids.add(history_external_id)
                     new_messages_count += 1
 
                 if new_messages_count > 0:
@@ -358,7 +397,7 @@ async def bitrix_events(
                         select(Message.direction, Message.text)
                         .where(Message.conversation_id == conversation.id)
                         .order_by(Message.created_at.desc())
-                        .limit(12)
+                        .limit(15)
                     ).all()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed to fetch Bitrix chat history: %s", exc)

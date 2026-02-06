@@ -22,6 +22,10 @@ def _as_list(value: Any) -> list[Any] | None:
     return value if isinstance(value, list) else None
 
 
+def _is_openlines_item(value: dict[str, Any]) -> bool:
+    return ("connector" in value or "CONNECTOR" in value) and ("message" in value or "MESSAGE" in value)
+
+
 def _to_str(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -31,30 +35,33 @@ def _to_str(value: Any) -> str | None:
 
 
 def _extract_openlines_item(payload: dict[str, Any]) -> dict[str, Any] | None:
+    def _find(value: Any) -> dict[str, Any] | None:
+        candidate = _as_dict(value)
+        if candidate is not None:
+            if _is_openlines_item(candidate):
+                return candidate
+            for nested in candidate.values():
+                found = _find(nested)
+                if found is not None:
+                    return found
+
+        nested_list = _as_list(value)
+        if nested_list is not None:
+            for nested in nested_list:
+                found = _find(nested)
+                if found is not None:
+                    return found
+        return None
+
     direct = _as_dict(payload.get("DATA"))
-    if direct and ("connector" in direct or "CONNECTOR" in direct) and ("message" in direct or "MESSAGE" in direct):
+    if direct and _is_openlines_item(direct):
         return direct
 
     data = _as_dict(payload.get("data"))
     if not data:
-        return None
+        return _find(payload)
 
-    container = data.get("DATA")
-    if isinstance(container, dict) and ("connector" in container or "CONNECTOR" in container):
-        return container
-
-    if isinstance(container, list):
-        for value in container:
-            candidate = _as_dict(value)
-            if candidate and ("connector" in candidate or "CONNECTOR" in candidate):
-                return candidate
-            nested_list = _as_list(value)
-            if nested_list:
-                for nested in nested_list:
-                    nested_candidate = _as_dict(nested)
-                    if nested_candidate and ("connector" in nested_candidate or "CONNECTOR" in nested_candidate):
-                        return nested_candidate
-    return None
+    return _find(data.get("DATA")) or _find(payload)
 
 
 def _build_user_code(connector: dict[str, Any]) -> str | None:
