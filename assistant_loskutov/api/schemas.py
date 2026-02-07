@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -18,6 +20,9 @@ class BitrixEventOut(BaseModel):
     status: str
     conversation_id: str | None = None
     message_id: str | None = None
+    queued: bool = False
+    reply_job_id: str | None = None
+    reply_due_at: datetime | None = None
     draft_message_id: str | None = None
     draft_text: str | None = None
     state: str | None = None

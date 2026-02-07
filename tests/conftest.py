@@ -10,6 +10,16 @@ from assistant_loskutov.db.models import Base
 from assistant_loskutov.db.session import get_db_session
 from assistant_loskutov.main import app
 from assistant_loskutov.core.deps import get_bitrix_service, get_kb_service, get_llm_service
+from assistant_loskutov.core.settings import get_settings
+
+
+@pytest.fixture(autouse=True)
+def _default_test_env(monkeypatch):
+    monkeypatch.setenv("REPLY_DEBOUNCE_ENABLED", "false")
+    monkeypatch.setenv("BITRIX_LEAD_STAGE_UPDATES_ENABLED", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture()

@@ -25,6 +25,25 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  ai-agent-loskutov-worker:
+    image: "${DOCKER_IMAGE}"
+    container_name: ai-agent-loskutov-worker
+    env_file:
+      - .env
+    environment:
+      - HTTP_PROXY=http://95.81.103.89:3128
+      - HTTPS_PROXY=http://95.81.103.89:3128
+      - NO_PROXY=localhost,127.0.0.1
+    command: ["python", "-m", "assistant_loskutov.workers.reply_job_worker"]
+    restart: unless-stopped
+    networks:
+      - ai-agent-loskutov
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 
 networks:
   ai-agent-loskutov:

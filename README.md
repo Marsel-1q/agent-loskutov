@@ -47,6 +47,14 @@ alembic upgrade head
 uvicorn assistant_loskutov.main:app --reload --port 8000
 ```
 
+### 5.1) Запуск worker (для debounce-режима)
+
+Если включен `REPLY_DEBOUNCE_ENABLED=true`, обязательно запусти отдельный worker-процесс:
+
+```bash
+python -m assistant_loskutov.workers.reply_job_worker
+```
+
 Проверка:
 
 ```bash
@@ -68,6 +76,13 @@ curl -X POST http://127.0.0.1:8000/bitrix/events \
 ```
 
 Ответ будет содержать `draft_text` и `state` (на Этапе 2), а в БД появятся 2 сообщения: `in` и `out_draft`.
+
+Если включен debounce (`REPLY_DEBOUNCE_ENABLED=true`), webhook обычно возвращает:
+- `queued=true`
+- `reply_job_id`
+- `reply_due_at`
+
+А `draft_text` появляется позже, когда worker обработает job и опубликует draft в Bitrix.
 
 ### 7) Тесты
 
@@ -121,12 +136,33 @@ OPENAI_MODEL=gpt-4o
 - `BITRIX_LEAD_FIELD_ROLE` — UF‑поле лида для `role`.
 - `BITRIX_LEAD_FIELD_NEED_HUMAN` — UF‑поле лида для `need_human` (записывается `Y/N`).
 - `BITRIX_LEAD_FIELD_PRIORITY` — UF‑поле лида для `priority` (`P1..P5`).
+- `ALERTS_WEBHOOK_URL` — опциональный URL для POST-алертов при `reply_job FAILED` (если пусто, алерт только в логах).
+- `REPLY_DEBOUNCE_ENABLED` — включает новый async debounce-режим (`true/false`).
+- `REPLY_DEBOUNCE_SECONDS` — базовое окно тишины перед ответом (по умолчанию `15`).
+- `REPLY_EARLY_FLUSH_SECONDS` — ранний flush (по умолчанию `5`), когда уже собраны ключевые факты (`exam_type` + `subject`).
+- `REPLY_MAX_WAIT_SECONDS` — максимальная длина окна агрегации (по умолчанию `60`).
+- `REPLY_WORKER_POLL_SECONDS` — интервал опроса очереди worker-ом.
+- `REPLY_WORKER_MAX_ATTEMPTS` — максимум попыток обработки job.
+- `REPLY_WORKER_LOCK_TIMEOUT_SECONDS` — TTL lock для `PROCESSING` job (после истечения job переедет в `RETRY`).
+- `REPLY_RETRY_SCHEDULE_SECONDS` — фиксированный backoff retry, строка секунд через запятую (например, `10,30,120,300,600`).
 - `KB_SPREADSHEET_ID` — ID или URL Google Sheets (публичной) с базой знаний.
 - `KB_TTL_SECONDS` — TTL кэша KB (сек).
 - `OPENAI_API_KEY` — ключ OpenAI.
 - `OPENAI_MODEL` — модель (например, `gpt-4o`).
 - `OPENAI_BASE_URL` — базовый URL OpenAI API (по умолчанию `https://api.openai.com/v1`).
 - `OPENAI_TIMEOUT_SECONDS` — таймаут LLM (сек).
+
+## Режимы работы `/bitrix/events`
+
+- `REPLY_DEBOUNCE_ENABLED=false`:
+  - старый sync-режим;
+  - draft генерируется прямо в webhook;
+  - в ответе обычно есть `draft_text`.
+
+- `REPLY_DEBOUNCE_ENABLED=true`:
+  - ingest-only webhook (быстрый ACK + постановка задачи в очередь);
+  - worker агрегирует серию коротких сообщений и отправляет один связный ответ;
+  - если worker не запущен, ответы будут копиться в `reply_jobs` и не публиковаться.
 
 
 НЕ ТРОГАТЬ!!!!
@@ -152,6 +188,7 @@ https://b24-vq00ys.bitrix24.ru/oauth/authorize/?client_id=CLIENT_ID&response_typ
 В терминале (подставь свои значения; не присылай их мне):
 
 curl -sS "https://oauth.bitrix.info/oauth/token/?grant_type=authorization_code&client_id=CLIENT_ID&client_secret=CLIENT_SECRET&code=CODE&redirect_uri=https://parodistically-indicatory-lesa.ngrok-free.dev/bitrix/oauth/callback"
+
 В ответе будет JSON с:
 
 access_token
@@ -160,6 +197,7 @@ expires_in
 Шаг 5. Забинди события на твой handler (вот тут используется access_token)
 Обрати внимание на URL: без /rest/1/<token>/ — тут обычный /rest/... + auth=....
 
+```bash
 curl -sS -X POST "https://b24-vq00ys.bitrix24.ru/rest/event.bind.json" \
   -d "auth=ACCESS_TOKEN" \
   -d "event=ONCRMACTIVITYADD" \
@@ -176,12 +214,5 @@ curl -sS -X POST "https://b24-vq00ys.bitrix24.ru/rest/event.bind.json" \
   -d "event=OnOpenLineMessageAdd" \
   -d "handler=https://unslotted-noncombustive-romelia.ngrok-free.dev/bitrix/events"
   
-  
-Важный следующий стоппер (по твоим скринам)
-У тебя сейчас создаётся СДЕЛКА (“Создана новая сделка”), а наш этап 3 в коде сейчас обрабатывает только активити, привязанную к ЛИДУ. Поэтому даже когда события начнут приходить, draft может не публиковаться.
+```
 
-Выбери, как делаем:
-
-Ты настраиваешь Открытую линию, чтобы создавался ЛИД (и код не трогаем), или
-Я правлю код, чтобы он работал со СДЕЛКАМИ тоже (скорее всего это быстрее и надёжнее под твой текущий Bitrix).
-Напиши одним словом: “лид” или “сделка” — и я дам точные шаги дальше под твой выбор.
