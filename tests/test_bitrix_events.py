@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from assistant_loskutov.db.models import Conversation, Message
 
@@ -60,3 +60,23 @@ def test_bitrix_events_is_idempotent_by_external_message_id(client):
     response2 = client.post("/bitrix/events", json=payload)
     assert response2.status_code == 200
     assert response2.json()["duplicate"] is True
+
+
+def test_bitrix_events_skips_payload_without_text(client, db_sessionmaker):
+    payload = {
+        "openline_chat_id": "chat-no-text",
+        "external_message_id": "msg-no-text",
+        "source": "whatsapp",
+    }
+    response = client.post("/bitrix/events", json=payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["conversation_id"] is None
+    assert body["message_id"] is None
+
+    with db_sessionmaker() as db:
+        conversations = db.scalar(select(func.count()).select_from(Conversation))
+        messages = db.scalar(select(func.count()).select_from(Message))
+        assert conversations == 0
+        assert messages == 0

@@ -71,7 +71,13 @@ async def bitrix_events(
     crm_entity_id: str | None = None
     db_error: str | None = None
 
-    event = normalize_bitrix_event(payload)
+    try:
+        event = normalize_bitrix_event(payload)
+    except BitrixEventParseError as exc:
+        if "Missing text/message" in str(exc):
+            logger.info("Skipping Bitrix event without text/message payload")
+            return BitrixEventOut(status="ok")
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     openlines_user_code = extract_openlines_user_code(payload)
     resolved = resolve_crm_entity_from_openlines(
         payload,
