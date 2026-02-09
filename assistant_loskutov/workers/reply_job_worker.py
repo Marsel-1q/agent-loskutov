@@ -250,12 +250,17 @@ class ReplyJobWorker:
                 author_id=None,
                 is_external=True,
             )
+            history_payload: dict[str, str] = {}
+            conversation_meta = conversation.meta if isinstance(conversation.meta, dict) else {}
+            openlines_user_code = conversation_meta.get("openlines_user_code")
+            if isinstance(openlines_user_code, str) and openlines_user_code.strip():
+                history_payload["openlines_user_code"] = openlines_user_code.strip()
             try:
                 sync_bitrix_history(
                     db=db,
                     conversation=conversation,
                     event=event,
-                    payload={},
+                    payload=history_payload,
                     bitrix_service=self._bitrix_service,
                     timeout_seconds=self._settings.bitrix_timeout_seconds,
                 )

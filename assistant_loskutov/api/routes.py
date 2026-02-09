@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from assistant_loskutov.api.schemas import BitrixEventOut
 from assistant_loskutov.bitrix.crm_activity import is_crm_activity_event
 from assistant_loskutov.bitrix.events import BitrixEventParseError, normalize_bitrix_event, parse_request_body
-from assistant_loskutov.bitrix.openlines import resolve_crm_entity_from_openlines
+from assistant_loskutov.bitrix.openlines import extract_openlines_user_code, resolve_crm_entity_from_openlines
 from assistant_loskutov.bitrix.service import BitrixService
 from assistant_loskutov.core.deps import get_bitrix_service, get_kb_service, get_llm_service
 from assistant_loskutov.core.settings import get_settings
@@ -72,6 +72,7 @@ async def bitrix_events(
     db_error: str | None = None
 
     event = normalize_bitrix_event(payload)
+    openlines_user_code = extract_openlines_user_code(payload)
     resolved = resolve_crm_entity_from_openlines(
         payload,
         bitrix_service=bitrix_service,
@@ -133,9 +134,18 @@ async def bitrix_events(
         previous_state = conversation.state
         conversation.last_client_message_at = datetime.now(UTC)
         base_meta = dict(conversation.meta or {})
+        meta_changed = False
         if crm_entity_type and crm_entity_id:
-            base_meta["crm_entity_type"] = crm_entity_type
-            base_meta["crm_entity_id"] = crm_entity_id
+            if base_meta.get("crm_entity_type") != crm_entity_type:
+                base_meta["crm_entity_type"] = crm_entity_type
+                meta_changed = True
+            if base_meta.get("crm_entity_id") != crm_entity_id:
+                base_meta["crm_entity_id"] = crm_entity_id
+                meta_changed = True
+        if openlines_user_code and base_meta.get("openlines_user_code") != openlines_user_code:
+            base_meta["openlines_user_code"] = openlines_user_code
+            meta_changed = True
+        if meta_changed:
             conversation.meta = base_meta
 
         history = load_recent_history(db, conversation_id=conversation.id, limit=15)

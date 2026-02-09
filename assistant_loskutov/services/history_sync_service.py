@@ -89,6 +89,10 @@ def _build_bitrix_call(
 
 
 def _resolve_dialog_params(payload: dict[str, Any], event: NormalizedBitrixEvent) -> dict[str, Any] | None:
+    direct_user_code = payload.get("USER_CODE") or payload.get("user_code") or payload.get("openlines_user_code")
+    if isinstance(direct_user_code, str) and direct_user_code.strip():
+        return {"USER_CODE": direct_user_code.strip()}
+
     user_code = extract_openlines_user_code(payload)
     if user_code:
         return {"USER_CODE": user_code}

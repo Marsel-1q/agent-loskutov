@@ -63,6 +63,8 @@ def test_openlines_event_parsing_creates_messages(client, db_sessionmaker):
         conversation = db.scalar(select(Conversation).where(Conversation.openline_chat_id == "6007426762").limit(1))
         assert conversation is not None
         assert conversation.source == "telegrambot"
+        assert isinstance(conversation.meta, dict)
+        assert conversation.meta.get("openlines_user_code") == "telegrambot|1|6007426762|11"
 
         message = db.scalar(
             select(Message).where(Message.external_message_id == "ol:telegrambot:1:6007426762:29").limit(1)
