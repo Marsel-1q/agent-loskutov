@@ -31,6 +31,13 @@ def _vk_sent(meta: dict[str, Any]) -> bool:
     return bool(meta.get("vk_link_sent"))
 
 
+def _has_trial_or_presentation_choice(meta: dict[str, Any]) -> bool:
+    trial_time = meta.get("trial_time")
+    has_trial_time = isinstance(trial_time, str) and bool(trial_time.strip())
+    has_presentation = meta.get("presentation_interest") == "yes"
+    return has_trial_time or has_presentation
+
+
 def _has_pause_intent(meta: dict[str, Any]) -> bool:
     """Проверяет, хочет ли клиент взять паузу."""
     return meta.get("pause_intent") in {"thinking", "later", "confirm_later"}
@@ -51,14 +58,12 @@ def decide_fsm(current_state: str, meta: dict[str, Any], *, has_question: bool) 
 
     if not _has_exam_and_subject(meta):
         requirement = STATE_ASK_EXAM_TYPE
-    elif meta.get("trial_interest") != "yes":
-        requirement = STATE_INVITE_TRIAL
-    elif not meta.get("role"):
-        requirement = STATE_ASK_ROLE
-    elif not _vk_sent(meta):
-        requirement = STATE_SEND_VK_LINK
-    else:
+    elif _vk_sent(meta):
         requirement = STATE_DONE
+    elif not _has_trial_or_presentation_choice(meta):
+        requirement = STATE_INVITE_TRIAL
+    else:
+        requirement = STATE_SEND_VK_LINK
 
     response_state = STATE_FAQ_ANSWERING if need_answer_faq else requirement
 
@@ -73,4 +78,3 @@ def decide_fsm(current_state: str, meta: dict[str, Any], *, has_question: bool) 
         need_answer_faq=need_answer_faq,
         skip_funnel=False,
     )
-

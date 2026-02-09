@@ -12,6 +12,8 @@ def question_for_state(state: str, *, meta: dict | None = None) -> str:
             return "Подскажите, к какому экзамену готовитесь — ЕГЭ или ОГЭ?"
         return "Подскажите, к какому экзамену готовитесь — ЕГЭ или ОГЭ, и по какому предмету?"
     if state == "INVITE_TRIAL":
+        if meta.get("trial_plan_b_sent") and meta.get("presentation_interest") != "yes":
+            return "Что думаете?"
         return "Подскажите, пожалуйста, какое время Вам удобно для бесплатного пробного урока?"
     if state == "ASK_ROLE":
         return "Хочу уточнить: я сейчас общаюсь с родителем или учеником?"

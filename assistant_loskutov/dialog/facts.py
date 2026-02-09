@@ -54,6 +54,16 @@ _PAUSE_INTENT = re.compile(
 )
 _CONFIRM_LATER = re.compile(r"\b(дам знать|свяжусь|напишу|позвоню|отпишусь)\b", re.IGNORECASE)
 _RE_TIME = re.compile(r"\b([01]?\d|2[0-3]):[0-5]\d\b")
+_RE_TRIAL_TIME_NOT_SUITABLE = re.compile(
+    r"(не\s*подход(ит|ят)\s*(ни\s*одно|ни\s*один)\s*(из\s*предложенн(ых|ого))?\s*(время|слот|окно)?"
+    r"|не\s*подход(ит|ят)\s*(время|слот|окно|времена|слоты|окна)"
+    r"|ни\s*одно\s*(из\s*предложенн(ых|ого)\s*)?(время|слот|окно)"
+    r"|нет\s*подходящ(его|их)\s*(времени|слотов|окон)"
+    r"|все\s*(времена|слоты|окна)\s*неудобн(ы|ые|о)"
+    r"|неудобн(о|ы|ые)\s*(времена|слоты|окна))",
+    re.IGNORECASE,
+)
+_RE_PRESENTATION_CONTEXT = re.compile(r"\b(презентац(ия|ию|ии|ией)?|видео|ролик)\b", re.IGNORECASE)
 _RE_CLEAN = re.compile(r"[^a-zа-яё0-9\s]", re.IGNORECASE)
 _RE_INDIVIDUAL = re.compile(r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую))?)\b", re.IGNORECASE)
 _RE_GRADE = re.compile(
@@ -130,6 +140,22 @@ def extract_trial_time(text: str) -> str | None:
         return None
     value = match.group(0).strip()
     return value or None
+
+
+def extract_trial_time_not_suitable(text: str) -> str | None:
+    if _RE_TRIAL_TIME_NOT_SUITABLE.search(text):
+        return "yes"
+    return None
+
+
+def extract_presentation_interest(text: str) -> str | None:
+    if not _RE_PRESENTATION_CONTEXT.search(text):
+        return None
+    if _NO.search(text):
+        return "no"
+    if _YES.search(text):
+        return "yes"
+    return None
 
 
 def extract_grade(text: str) -> int | None:
@@ -269,6 +295,14 @@ def extract_facts(text: str) -> dict[str, str]:
     trial_time = extract_trial_time(text)
     if trial_time:
         facts["trial_time"] = trial_time
+
+    trial_time_not_suitable = extract_trial_time_not_suitable(text)
+    if trial_time_not_suitable:
+        facts["trial_time_not_suitable"] = trial_time_not_suitable
+
+    presentation_interest = extract_presentation_interest(text)
+    if presentation_interest:
+        facts["presentation_interest"] = presentation_interest
 
     grade = extract_grade(text)
     if grade is not None:

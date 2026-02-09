@@ -5,6 +5,12 @@ from typing import Any
 
 from assistant_loskutov.kb.models import KnowledgeBaseSnapshot, Tariff
 
+PLAN_B_PRESENTATION_TEXT = (
+    "Хорошо, тогда у меня есть план Б. Я могу вам отправить видео с презентацией курса. "
+    "Это то, что я рассказываю в конце пробного урока. "
+    "Так вы сэкономите время и поймете, как проходят занятия. Что думаете?"
+)
+
 
 def _normalize_value(value: str) -> str:
     return value.strip().lower()
@@ -304,6 +310,7 @@ def compose_base_draft(
     meta: dict[str, Any],
     kb: KnowledgeBaseSnapshot,
     use_templates: bool = False,
+    offer_presentation_plan_b: bool = False,
 ) -> str:
     subject_value = meta.get("subject")
     exam_type_value = meta.get("exam_type")
@@ -314,6 +321,7 @@ def compose_base_draft(
     lesson_format = (
         lesson_format_value if isinstance(lesson_format_value, str) and lesson_format_value.strip() else None
     )
+    trial_invite_sent = bool(meta.get("trial_invite_sent"))
     price_text = _find_price_text(kb, subject=subject, exam_type=exam_type, lesson_format=lesson_format) or ""
     schedule = _format_schedule(kb, subject=subject) or ""
     trial_slots = _trial_slots_for_subject(kb, subject=subject) or ""
@@ -381,12 +389,14 @@ def compose_base_draft(
             parts.append("Подскажите, пожалуйста, что именно вас интересует по занятиям?")
 
     if requirement_state == "INVITE_TRIAL":
-        parts.append(
-            "Могу пригласить Вас на бесплатный пробный урок — это групповой вебинар, "
-            "где я расскажу, как проходит подготовка, и проведу мини-мастер-класс."
-        )
-        if trial_slots and subject:
-            parts.append(f"По {subject} сейчас есть свободные слоты: {trial_slots}.")
+        if offer_presentation_plan_b:
+            parts.append(PLAN_B_PRESENTATION_TEXT)
+        elif not trial_invite_sent:
+            parts.append(
+                "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
+            )
+            if trial_slots and subject:
+                parts.append(f"По {subject} сейчас есть свободные слоты: {trial_slots}.")
     elif requirement_state == "ASK_ROLE":
         trial_time_value = meta.get("trial_time")
         trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
@@ -425,4 +435,3 @@ def compose_base_draft(
             parts.append("Хорошо, подумайте) Напишите, когда определитесь — буду рад(а) помочь!")
 
     return "\n\n".join(part for part in parts if part.strip())
-

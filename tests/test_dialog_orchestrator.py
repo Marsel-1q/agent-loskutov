@@ -49,10 +49,10 @@ def test_orchestrator_marks_vk_link_sent_and_finishes():
     )
     orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
 
-    meta = {"exam_type": "ЕГЭ", "subject": "обществознание", "trial_interest": "yes", "role": "ученик"}
+    meta = {"exam_type": "ЕГЭ", "subject": "обществознание", "trial_time": "11:10"}
     result = orchestrator.generate_draft(
-        "Да, давайте.",
-        current_state="ASK_ROLE",
+        "11:10",
+        current_state="INVITE_TRIAL",
         meta=meta,
         source="whatsapp",
     )
@@ -155,7 +155,7 @@ def test_orchestrator_uses_faq_when_question_is_not_price_or_schedule():
     assert "Zoom" in result.draft_text
 
 
-def test_orchestrator_asks_role_before_sending_vk_link():
+def test_orchestrator_waits_for_time_choice_before_sending_vk_link():
     kb = KnowledgeBaseSnapshot(
         tariffs=[],
         prices=[],
@@ -167,15 +167,14 @@ def test_orchestrator_asks_role_before_sending_vk_link():
     )
     orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
 
-    meta = {"exam_type": "ЕГЭ", "subject": "история", "trial_interest": "yes"}
+    meta = {"exam_type": "ЕГЭ", "subject": "история"}
     result = orchestrator.generate_draft(
         "Да, давайте.",
         current_state="INVITE_TRIAL",
         meta=meta,
         source="whatsapp",
     )
-    assert result.stored_state == "ASK_ROLE"
-    assert "родителем или учеником" in result.draft_text.lower()
+    assert result.stored_state == "INVITE_TRIAL"
     assert "http" not in result.draft_text.lower()
 
 
@@ -202,6 +201,39 @@ def test_orchestrator_invite_trial_includes_available_time_slots_from_schedule()
     assert "10:30" in result.draft_text
 
 
+def test_orchestrator_does_not_repeat_trial_invite_after_first_invitation():
+    kb = KnowledgeBaseSnapshot(
+        tariffs=[Tariff(kind="ЕГЭ история", exam_type="ЕГЭ", subject="история", price_per_lesson="2000")],
+        prices=[],
+        schedule=[],
+        faq=[],
+        templates={},
+        links={},
+        vk_links={},
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    first = orchestrator.generate_draft(
+        "Хочу подготовку",
+        current_state="ASK_EXAM_TYPE",
+        meta={"exam_type": "ЕГЭ", "subject": "история"},
+        source="whatsapp",
+    )
+    assert "Предлагаю посетить бесплатный пробный урок" in first.draft_text
+    assert first.meta["trial_invite_sent"] is True
+
+    second = orchestrator.generate_draft(
+        "Сколько стоит занятие?",
+        current_state=first.stored_state,
+        meta=first.meta,
+        source="whatsapp",
+    )
+    assert second.stored_state == "INVITE_TRIAL"
+    assert "2000" in second.draft_text
+    assert "Предлагаю посетить бесплатный пробный урок" not in second.draft_text
+    assert second.meta["trial_invite_sent"] is True
+
+
 def test_orchestrator_treats_selected_time_as_trial_acceptance_and_moves_forward():
     kb = KnowledgeBaseSnapshot(
         tariffs=[],
@@ -210,7 +242,7 @@ def test_orchestrator_treats_selected_time_as_trial_acceptance_and_moves_forward
         faq=[],
         templates={},
         links={},
-        vk_links={},
+        vk_links={"история": "https://vk.com/history"},
     )
     orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
 
@@ -223,8 +255,58 @@ def test_orchestrator_treats_selected_time_as_trial_acceptance_and_moves_forward
     )
     assert result.meta["trial_interest"] == "yes"
     assert result.meta["trial_time"] == "11:10"
-    assert result.stored_state == "ASK_ROLE"
-    assert "11:10" in result.draft_text
+    assert result.stored_state == "DONE"
+    assert result.meta["vk_link_sent"] is True
+    assert "https://vk.com/history" in result.draft_text
+
+
+def test_orchestrator_offers_plan_b_when_no_time_fits():
+    kb = KnowledgeBaseSnapshot(
+        tariffs=[],
+        prices=[],
+        schedule=[ScheduleItem(subject="История", time="10:30, 11:10")],
+        faq=[],
+        templates={},
+        links={},
+        vk_links={},
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    meta = {"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True}
+    result = orchestrator.generate_draft(
+        "Мне не подходит ни одно из предложенных времен",
+        current_state="INVITE_TRIAL",
+        meta=meta,
+        source="whatsapp",
+    )
+    assert result.stored_state == "INVITE_TRIAL"
+    assert "Хорошо, тогда у меня есть план Б." in result.draft_text
+    assert result.meta["trial_plan_b_sent"] is True
+
+
+def test_orchestrator_sends_vk_link_after_presentation_choice():
+    kb = KnowledgeBaseSnapshot(
+        tariffs=[],
+        prices=[],
+        schedule=[],
+        faq=[],
+        templates={},
+        links={},
+        vk_links={"история": "https://vk.com/history"},
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    meta = {"exam_type": "ЕГЭ", "subject": "история", "trial_plan_b_sent": True}
+    result = orchestrator.generate_draft(
+        "Да, отправьте презентацию",
+        current_state="INVITE_TRIAL",
+        meta=meta,
+        source="whatsapp",
+    )
+    assert result.stored_state == "DONE"
+    assert result.meta["presentation_interest"] == "yes"
+    assert result.meta["vk_link_sent"] is True
+    assert "https://vk.com/history" in result.draft_text
 
 
 def test_orchestrator_refuses_middle_school_requests():

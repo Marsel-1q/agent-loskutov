@@ -5,13 +5,22 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from assistant_loskutov.dialog.compose import compose_base_draft, select_price_text, select_trial_slots, select_vk_url
+from assistant_loskutov.dialog.compose import (
+    PLAN_B_PRESENTATION_TEXT,
+    compose_base_draft,
+    select_price_text,
+    select_trial_slots,
+    select_vk_url,
+)
 from assistant_loskutov.dialog.facts import extract_facts, message_has_greeting, message_has_question
 from assistant_loskutov.dialog.fsm import decide_fsm
 from assistant_loskutov.dialog.style import ensure_ends_with_question, question_for_state
 from assistant_loskutov.kb.models import KnowledgeBaseSnapshot
 from assistant_loskutov.kb.service import KnowledgeBaseService
 from assistant_loskutov.llm.openai_service import LLMError, OpenAIService
+
+_RE_SHORT_YES = re.compile(r"^\s*(да|ага|угу|ок|okay|хорошо|конечно|давайте)\s*[!?.…]*\s*$", re.IGNORECASE)
+_RE_SHORT_NO = re.compile(r"^\s*(нет|неа)\s*[!?.…]*\s*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,7 @@ class DialogOrchestrator:
         history: Sequence[tuple[str, str]] | None = None,
     ) -> DraftResult:
         updated_meta: dict[str, Any] = dict(meta or {})
+        volatile_fact_keys = {"trial_time_not_suitable"}
 
         # Use client history to recover facts that may have been provided before
         # the current message (for example, when manager replied manually in Bitrix).
@@ -51,11 +61,16 @@ class DialogOrchestrator:
                 if direction != "in" or not isinstance(text, str) or not text.strip():
                     continue
                 for key, value in extract_facts(text).items():
+                    if key in volatile_fact_keys:
+                        continue
                     if key not in updated_meta:
                         updated_meta[key] = value
 
         # Facts from the current client message have the highest priority.
-        updated_meta.update(extract_facts(incoming_text))
+        current_facts = extract_facts(incoming_text)
+        updated_meta.update(current_facts)
+        if "trial_time_not_suitable" not in current_facts:
+            updated_meta.pop("trial_time_not_suitable", None)
 
         def parse_grade(value: Any) -> int | None:
             if isinstance(value, int):
@@ -115,15 +130,37 @@ class DialogOrchestrator:
         allow_greeting = client_greeted and not assistant_greeted
 
         kb_snapshot = self._kb_service.get_snapshot() if self._kb_service else KnowledgeBaseSnapshot.empty()
+        offer_presentation_plan_b = False
 
         if current_state == "INVITE_TRIAL":
+            if (
+                bool(updated_meta.get("trial_plan_b_sent"))
+                and "presentation_interest" not in current_facts
+                and not current_facts.get("trial_time")
+            ):
+                if _RE_SHORT_YES.match(incoming_text):
+                    updated_meta["presentation_interest"] = "yes"
+                elif _RE_SHORT_NO.match(incoming_text):
+                    updated_meta["presentation_interest"] = "no"
+
+            if (
+                current_facts.get("trial_time_not_suitable") == "yes"
+                and updated_meta.get("presentation_interest") != "yes"
+            ):
+                offer_presentation_plan_b = True
+                updated_meta["trial_plan_b_sent"] = True
+
             trial_time = updated_meta.get("trial_time")
             if (
                 isinstance(trial_time, str)
                 and trial_time.strip()
+                and current_facts.get("trial_time_not_suitable") != "yes"
                 and updated_meta.get("trial_interest") not in {"no", "thinking"}
             ):
                 updated_meta["trial_interest"] = "yes"
+                updated_meta.pop("trial_time_not_suitable", None)
+        if updated_meta.get("presentation_interest") == "yes":
+            updated_meta["trial_interest"] = "yes"
 
         grade = parse_grade(updated_meta.get("grade"))
         if grade is not None and grade < 9:
@@ -169,6 +206,7 @@ class DialogOrchestrator:
             )
 
         decision = decide_fsm(current_state, updated_meta, has_question=message_has_question(incoming_text))
+        trial_invite_sent_before = bool(updated_meta.get("trial_invite_sent"))
 
         locked_fragments: list[str] = []
         asked_price = any(keyword in incoming_text.lower() for keyword in ["цена", "стоимость", "сколько"])
@@ -177,9 +215,12 @@ class DialogOrchestrator:
             if price_text:
                 locked_fragments.append(price_text)
         if decision.requirement_state == "INVITE_TRIAL":
-            trial_slots = select_trial_slots(kb_snapshot, meta=updated_meta)
-            if trial_slots:
-                locked_fragments.append(trial_slots)
+            if offer_presentation_plan_b:
+                locked_fragments.append(PLAN_B_PRESENTATION_TEXT)
+            else:
+                trial_slots = select_trial_slots(kb_snapshot, meta=updated_meta)
+                if trial_slots:
+                    locked_fragments.append(trial_slots)
         if decision.requirement_state == "SEND_VK_LINK":
             locked_fragments.append(select_vk_url(kb_snapshot, meta=updated_meta))
 
@@ -192,6 +233,7 @@ class DialogOrchestrator:
             meta=updated_meta,
             kb=kb_snapshot,
             use_templates=False,
+            offer_presentation_plan_b=offer_presentation_plan_b,
         )
 
         if decision.requirement_state == "SEND_VK_LINK":
@@ -290,6 +332,8 @@ class DialogOrchestrator:
                 llm_error = str(exc)
 
         final_text = ensure_ends_with_question(final_text, state=decision.requirement_state, meta=updated_meta)
+        if decision.requirement_state == "INVITE_TRIAL" and not trial_invite_sent_before:
+            updated_meta["trial_invite_sent"] = True
         if not allow_greeting:
             final_text = strip_leading_greeting(final_text)
         if allow_greeting and starts_with_greeting(final_text):
