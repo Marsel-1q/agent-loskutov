@@ -45,6 +45,8 @@ alembic upgrade head
 
 ```bash
 uvicorn assistant_loskutov.main:app --reload --port 8000
+
+
 ```
 
 ### 5.1) Запуск worker (для debounce-режима)
