@@ -12,7 +12,12 @@ from assistant_loskutov.dialog.compose import (
     select_trial_slots,
     select_vk_url,
 )
-from assistant_loskutov.dialog.facts import extract_facts, message_has_greeting, message_has_question
+from assistant_loskutov.dialog.facts import (
+    extract_facts,
+    message_asks_price,
+    message_has_greeting,
+    message_has_question,
+)
 from assistant_loskutov.dialog.fsm import decide_fsm
 from assistant_loskutov.dialog.style import ensure_ends_with_question, question_for_state
 from assistant_loskutov.kb.models import KnowledgeBaseSnapshot
@@ -209,12 +214,12 @@ class DialogOrchestrator:
         trial_invite_sent_before = bool(updated_meta.get("trial_invite_sent"))
 
         locked_fragments: list[str] = []
-        asked_price = any(keyword in incoming_text.lower() for keyword in ["цена", "стоимость", "сколько"])
+        asked_price = message_asks_price(incoming_text)
         if asked_price:
             price_text = select_price_text(kb_snapshot, meta=updated_meta)
             if price_text:
                 locked_fragments.append(price_text)
-        if decision.requirement_state == "INVITE_TRIAL":
+        if decision.requirement_state == "INVITE_TRIAL" and decision.response_state != "FAQ_ANSWERING":
             if offer_presentation_plan_b:
                 locked_fragments.append(PLAN_B_PRESENTATION_TEXT)
             else:
@@ -235,6 +240,18 @@ class DialogOrchestrator:
             use_templates=False,
             offer_presentation_plan_b=offer_presentation_plan_b,
         )
+        # Mark uncertain answers before LLM rewrite so manager handoff does not depend
+        # on model phrasing.
+        base_lowered = base_draft.lower()
+        needs_manager_help = any(
+            phrase in base_lowered
+            for phrase in [
+                "уточню и напишу",
+                "уточню и вернусь",
+                "не вижу точную стоимость",
+                "не подскажу",
+            ]
+        )
 
         if decision.requirement_state == "SEND_VK_LINK":
             updated_meta["vk_link_sent"] = True
@@ -242,7 +259,7 @@ class DialogOrchestrator:
         final_text = base_draft
         llm_used = False
         llm_error: str | None = None
-        if self._llm_service is not None:
+        if self._llm_service is not None and not needs_manager_help:
             required_question = question_for_state(decision.requirement_state, meta=updated_meta)
             history_lines: list[str] = []
             for direction, text in list(history or [])[-15:]:
@@ -331,9 +348,16 @@ class DialogOrchestrator:
                 final_text = base_draft
                 llm_error = str(exc)
 
-        final_text = ensure_ends_with_question(final_text, state=decision.requirement_state, meta=updated_meta)
+        if needs_manager_help:
+            final_text = final_text.strip() or "Уточню информацию и вернусь к Вам)"
+        else:
+            final_text = ensure_ends_with_question(final_text, state=decision.requirement_state, meta=updated_meta)
         if decision.requirement_state == "INVITE_TRIAL" and not trial_invite_sent_before:
             updated_meta["trial_invite_sent"] = True
+        if needs_manager_help:
+            updated_meta["_needs_manager_help"] = True
+        else:
+            updated_meta.pop("_needs_manager_help", None)
         if not allow_greeting:
             final_text = strip_leading_greeting(final_text)
         if allow_greeting and starts_with_greeting(final_text):

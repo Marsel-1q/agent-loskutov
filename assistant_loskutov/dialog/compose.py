@@ -3,6 +3,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from assistant_loskutov.dialog.facts import (
+    message_asks_online_format,
+    message_asks_payment,
+    message_asks_price,
+    message_asks_schedule,
+)
 from assistant_loskutov.kb.models import KnowledgeBaseSnapshot, Tariff
 
 PLAN_B_PRESENTATION_TEXT = (
@@ -130,6 +136,22 @@ def _subject_aliases(subject: str) -> set[str]:
     if normalized in {"история", "обществознание"}:
         return {"история", "обществознание", "общага", "общество"}
     return {normalized}
+
+
+def _subject_for_preposition(subject: str) -> str:
+    normalized = _normalize_key(subject)
+    forms = {
+        "история": "истории",
+        "обществознание": "обществознанию",
+        "математика": "математике",
+        "физика": "физике",
+        "биология": "биологии",
+        "химия": "химии",
+        "литература": "литературе",
+        "русский язык": "русскому языку",
+        "русский": "русскому языку",
+    }
+    return forms.get(normalized, subject)
 
 
 def _find_price_text(
@@ -272,15 +294,29 @@ def _find_faq_answer(kb: KnowledgeBaseSnapshot, incoming_text: str) -> str | Non
 
     best_score = 0
     best_answer: str | None = None
+    lowered = incoming_text.lower()
+    asks_oge = "огэ" in lowered
+    asks_ege = "егэ" in lowered
     for item in kb.faq:
         question_tokens = [token for token in _tokenize(item.question) if len(token) >= 4]
         if not question_tokens:
+            continue
+
+        question_lowered = item.question.lower()
+        if asks_oge and "10 класс" in question_lowered:
+            continue
+        if asks_ege and "9 класс" in question_lowered:
             continue
 
         score = 0
         for q_token in question_tokens:
             if any(_fuzzy_token_match(q_token, i_token) for i_token in incoming_tokens):
                 score += 1
+
+        # Avoid accidental FAQ picks on single weak token overlap.
+        min_match = 1 if len(question_tokens) <= 2 else 2
+        if score < min_match:
+            continue
 
         if score > best_score:
             best_score = score
@@ -289,6 +325,20 @@ def _find_faq_answer(kb: KnowledgeBaseSnapshot, incoming_text: str) -> str | Non
     if best_score <= 0 or best_answer is None:
         return None
     return best_answer.strip() or None
+
+
+def _find_online_answer(kb: KnowledgeBaseSnapshot) -> str:
+    online_keywords = ("онлайн", "платформ", "дистанц")
+    weak_patterns = ("индивидуальный подход", "о форматах расскажу")
+    for item in kb.faq:
+        question_lowered = item.question.lower()
+        if any(keyword in question_lowered for keyword in online_keywords):
+            answer = item.answer.strip()
+            if answer and not any(pattern in answer.lower() for pattern in weak_patterns):
+                if "онлайн" not in answer.lower():
+                    return f"Да, занятия проходят онлайн. {answer}"
+                return answer
+    return "Да, занятия проходят онлайн. Подключение обычно по ссылке, это удобно и без лишних сложностей."
 
 
 _STATE_SCENARIOS: dict[str, list[str]] = {
@@ -352,11 +402,12 @@ def compose_base_draft(
     if template:
         parts.append(_render_template(template, context))
 
-    lowered = incoming_text.lower()
-    if response_state == "FAQ_ANSWERING":
-        asked_price = any(keyword in lowered for keyword in ["цена", "стоимость", "сколько"])
-        asked_schedule = any(keyword in lowered for keyword in ["расписание", "когда", "время", "дни"])
+    asked_price = message_asks_price(incoming_text)
+    asked_schedule = message_asks_schedule(incoming_text)
+    asked_online = message_asks_online_format(incoming_text)
+    asked_payment = message_asks_payment(incoming_text)
 
+    if response_state == "FAQ_ANSWERING":
         # НЕ добавляем захардкоженные вступительные фразы — LLM сам естественно ответит
         # Добавляем только конкретную информацию (цены, расписание)
 
@@ -366,7 +417,8 @@ def compose_base_draft(
                     "Для точной цены уточню: к ЕГЭ или ОГЭ готовитесь и по какому предмету?"
                 )
             elif subject and not exam_type:
-                parts.append(f"По {subject} уточню: готовитесь к ЕГЭ или ОГЭ?")
+                subject_prepositional = _subject_for_preposition(subject)
+                parts.append(f"По {subject_prepositional} уточню: готовитесь к ЕГЭ или ОГЭ?")
             elif price_text:
                 parts.append(price_text)
             elif tariffs:
@@ -374,21 +426,32 @@ def compose_base_draft(
             else:
                 parts.append("Пока не вижу точную стоимость по вашему запросу, уточню и вернусь.")
 
+        if asked_payment and not asked_price:
+            faq_answer = _find_faq_answer(kb, incoming_text)
+            if faq_answer:
+                parts.append(faq_answer)
+            else:
+                parts.append("Оплата обычно проходит удобным способом, но точный вариант уточню и вернусь.")
+
         if asked_schedule:
             if schedule:
                 parts.append(schedule)
             else:
                 parts.append("Расписание уточню и напишу.")
 
-        if not asked_price and not asked_schedule:
+        if asked_online and not asked_price and not asked_schedule and not asked_payment:
+            parts.append(_find_online_answer(kb))
+
+        if not asked_price and not asked_schedule and not asked_online and not asked_payment:
             faq_answer = _find_faq_answer(kb, incoming_text)
             if faq_answer:
                 parts.append(faq_answer)
 
-        if len(parts) == 1:
-            parts.append("Подскажите, пожалуйста, что именно вас интересует по занятиям?")
+        if not parts:
+            parts.append("Уточню информацию и вернусь к Вам)")
 
-    if requirement_state == "INVITE_TRIAL":
+    should_append_funnel_step = response_state != "FAQ_ANSWERING"
+    if requirement_state == "INVITE_TRIAL" and should_append_funnel_step:
         if offer_presentation_plan_b:
             parts.append(PLAN_B_PRESENTATION_TEXT)
         elif not trial_invite_sent:
@@ -396,8 +459,9 @@ def compose_base_draft(
                 "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
             )
             if trial_slots and subject:
-                parts.append(f"По {subject} сейчас есть свободные слоты: {trial_slots}.")
-    elif requirement_state == "ASK_ROLE":
+                subject_prepositional = _subject_for_preposition(subject)
+                parts.append(f"По {subject_prepositional} сейчас есть свободные слоты: {trial_slots}.")
+    elif requirement_state == "ASK_ROLE" and should_append_funnel_step:
         trial_time_value = meta.get("trial_time")
         trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
         if trial_time:
@@ -406,7 +470,7 @@ def compose_base_draft(
             "Перед тем как пришлю ссылку для продолжения общения, хочу уточнить: "
             "общаюсь с родителем или учеником?"
         )
-    elif requirement_state == "SEND_VK_LINK":
+    elif requirement_state == "SEND_VK_LINK" and should_append_funnel_step:
         role_value = meta.get("role")
         role = role_value.strip().lower() if isinstance(role_value, str) else ""
         if "род" in role:

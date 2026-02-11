@@ -66,6 +66,7 @@ _RE_TRIAL_TIME_NOT_SUITABLE = re.compile(
 _RE_PRESENTATION_CONTEXT = re.compile(r"\b(презентац(ия|ию|ии|ией)?|видео|ролик)\b", re.IGNORECASE)
 _RE_CLEAN = re.compile(r"[^a-zа-яё0-9\s]", re.IGNORECASE)
 _RE_INDIVIDUAL = re.compile(r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую))?)\b", re.IGNORECASE)
+_RE_ONLINE = re.compile(r"\b(онлайн|online|дистанцион|удаленн|удаленно)\b", re.IGNORECASE)
 _RE_GRADE = re.compile(
     r"\b(5|6|7|8|9|10|11)\s*(?:класс(?:а|е|у|ом|ы|ах|ам)?|кл\.?)\b",
     re.IGNORECASE,
@@ -74,6 +75,14 @@ _RE_GRADE_CASED = re.compile(
     r"\b(5|6|7|8|9|10|11)\s*[- ]?(?:м|ом|ым|й|ый|ой)\s*класс(?:а|е|у|ом|ы|ах|ам)?\b",
     re.IGNORECASE,
 )
+_RE_PRICE_QUESTION = re.compile(r"\b(цен\w*|стоимост\w*|сколько\s+стоит|прайс)\b", re.IGNORECASE)
+_RE_SCHEDULE_QUESTION = re.compile(
+    r"\b(расписани\w*|когда\s+занят\w*|когда\s+урок\w*|время\s+занят\w*|время\s+урок\w*|дни\s+занят\w*)\b",
+    re.IGNORECASE,
+)
+_RE_PAYMENT_QUESTION = re.compile(r"\b(оплат(а|ить|ы)|плат(еж|ить|а)|рассрочк|предоплат)\b", re.IGNORECASE)
+_RE_MATH_BASE = re.compile(r"\b(база|баз(а|у|ой)|базовый)\b", re.IGNORECASE)
+_RE_MATH_PROFILE = re.compile(r"\b(профиль|профил(ь|я|ю|ем)|профильный)\b", re.IGNORECASE)
 
 _GREETING_PHRASES = [
     "привет",
@@ -131,6 +140,14 @@ def extract_trial_interest(text: str) -> str | None:
 def extract_lesson_format(text: str) -> str | None:
     if _RE_INDIVIDUAL.search(text):
         return "индивидуальные"
+    return None
+
+
+def extract_math_level(text: str) -> str | None:
+    if _RE_MATH_PROFILE.search(text):
+        return "профиль"
+    if _RE_MATH_BASE.search(text):
+        return "база"
     return None
 
 
@@ -216,8 +233,29 @@ def message_has_question(text: str) -> bool:
         "какие",
         "можно",
         "подскажите",
+        "онлайн",
+        "дистанционно",
+        "формат",
+        "оплата",
+        "платить",
     ]
     return any(keyword in lowered for keyword in keywords)
+
+
+def message_asks_price(text: str) -> bool:
+    return bool(_RE_PRICE_QUESTION.search(text))
+
+
+def message_asks_schedule(text: str) -> bool:
+    return bool(_RE_SCHEDULE_QUESTION.search(text))
+
+
+def message_asks_payment(text: str) -> bool:
+    return bool(_RE_PAYMENT_QUESTION.search(text))
+
+
+def message_asks_online_format(text: str) -> bool:
+    return bool(_RE_ONLINE.search(text))
 
 
 def _is_smalltalk(text: str) -> bool:
@@ -291,6 +329,10 @@ def extract_facts(text: str) -> dict[str, str]:
     lesson_format = extract_lesson_format(text)
     if lesson_format:
         facts["lesson_format"] = lesson_format
+
+    math_level = extract_math_level(text)
+    if math_level:
+        facts["math_level"] = math_level
 
     trial_time = extract_trial_time(text)
     if trial_time:

@@ -24,7 +24,15 @@ class FSMDecision:
 
 
 def _has_exam_and_subject(meta: dict[str, Any]) -> bool:
-    return bool(meta.get("exam_type")) and bool(meta.get("subject"))
+    has_exam_and_subject = bool(meta.get("exam_type")) and bool(meta.get("subject"))
+    if not has_exam_and_subject:
+        return False
+
+    exam_type = str(meta.get("exam_type") or "").strip().upper()
+    subject = str(meta.get("subject") or "").strip().lower()
+    if exam_type == "ЕГЭ" and subject == "математика":
+        return bool(str(meta.get("math_level") or "").strip())
+    return True
 
 
 def _vk_sent(meta: dict[str, Any]) -> bool:

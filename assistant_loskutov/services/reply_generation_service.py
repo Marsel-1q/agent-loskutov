@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from assistant_loskutov.bitrix.lead_parser import extract_subject_from_title
 from assistant_loskutov.bitrix.service import BitrixService
 from assistant_loskutov.db.models import Conversation, Message, ReplyJob
-from assistant_loskutov.dialog.handoff import detect_handoff_reason
+from assistant_loskutov.dialog.handoff import detect_handoff_reason, detect_uncertainty_handoff_reason
 from assistant_loskutov.dialog.orchestrator import DialogOrchestrator, DraftResult
 from assistant_loskutov.dialog.priority import compute_priority
 from assistant_loskutov.kb.service import KnowledgeBaseService
@@ -105,10 +105,23 @@ def generate_reply_draft(
         source=source or conversation.source,
         history=history,
     )
-    conversation.state = draft.stored_state
-    conversation.meta = draft.meta
+    draft_meta_clean = dict(draft.meta or {})
+    needs_manager_help = bool(draft_meta_clean.pop("_needs_manager_help", False))
+    if handoff_reason is None:
+        handoff_reason = detect_uncertainty_handoff_reason(draft.draft_text)
+    if handoff_reason is None and needs_manager_help:
+        handoff_reason = "Нужна помощь менеджера"
+    clean_draft = DraftResult(
+        draft_text=draft.draft_text,
+        stored_state=draft.stored_state,
+        meta=draft_meta_clean,
+        llm_used=draft.llm_used,
+        llm_error=draft.llm_error,
+    )
+    conversation.state = clean_draft.stored_state
+    conversation.meta = clean_draft.meta
     conversation.need_human = handoff_reason is not None
-    conversation.priority = compute_priority(incoming_text, meta=draft.meta)
+    conversation.priority = compute_priority(incoming_text, meta=clean_draft.meta)
     if conversation.first_draft_reply_at is None:
         conversation.first_draft_reply_at = datetime.now(UTC)
 
@@ -116,14 +129,14 @@ def generate_reply_draft(
         conversation_id=conversation.id,
         direction="out_draft",
         external_message_id=external_draft_id,
-        text=draft.draft_text,
+        text=clean_draft.draft_text,
         reply_job_id=reply_job.id if reply_job else None,
     )
     db.add(draft_message)
     db.flush()
 
     return ReplyGenerationResult(
-        draft=draft,
+        draft=clean_draft,
         draft_message=draft_message,
         handoff_reason=handoff_reason,
         previous_state=previous_state,

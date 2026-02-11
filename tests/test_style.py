@@ -22,3 +22,8 @@ def test_ensure_ends_with_question_replaces_last_line_when_almost_matches():
 def test_done_state_does_not_force_any_trailing_question():
     assert question_for_state("DONE", meta={}) == ""
     assert ensure_ends_with_question("Текст без вопроса.", state="DONE", meta={}) == "Текст без вопроса."
+
+
+def test_ask_exam_type_asks_math_level_for_ege():
+    question = question_for_state("ASK_EXAM_TYPE", meta={"exam_type": "ЕГЭ", "subject": "математика"})
+    assert "база или профиль" in question.lower()

@@ -63,7 +63,10 @@ def publish_draft_to_bitrix(
         draft_text,
     ]
     if handoff_reason:
-        comment_lines.append(f"\n⚠️ Нужен менеджер: {handoff_reason}")
+        if handoff_reason.strip().lower() == "нужна помощь менеджера":
+            comment_lines.append("\n⚠️ Нужна помощь менеджера")
+        else:
+            comment_lines.append(f"\n⚠️ Нужен менеджер: {handoff_reason}")
     comment_text = "\n\n".join(line for line in comment_lines if line.strip())
 
     bitrix_comment_id: str | int | None = None

@@ -6,6 +6,13 @@ def question_for_state(state: str, *, meta: dict | None = None) -> str:
     if state == "ASK_EXAM_TYPE":
         exam_type = meta.get("exam_type")
         subject = meta.get("subject")
+        math_level = meta.get("math_level")
+        if (
+            str(exam_type or "").strip().upper() == "ЕГЭ"
+            and str(subject or "").strip().lower() == "математика"
+            and not str(math_level or "").strip()
+        ):
+            return "Подскажите, пожалуйста, по математике нужен ЕГЭ база или профиль?"
         if exam_type and not subject:
             return "Подскажите, по какому предмету готовитесь?"
         if subject and not exam_type:
@@ -59,6 +66,7 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
         "какому экзамену готовитесь",
         "какое время вам удобно",
         "по какому предмету",
+        "егэ база или профиль",
         "как вы подписаны в вк",
         "фамилию и имя ребенка",
         "дайте знать",
