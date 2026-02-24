@@ -43,11 +43,11 @@ class _BitrixSpy:
 
 
 class _BadLLM:
-    def rewrite_draft(self, draft: str, *, context: str) -> str:  # noqa: ARG002
-        return "Подскажите, к какому экзамену готовитесь — ЕГЭ или ОГЭ, и по какому предмету?"
+    def rewrite_draft(self, draft: str, *, context: str) -> dict[str, str]:  # noqa: ARG002
+        return {"draft_text": "Подскажите, к какому экзамену готовитесь — ЕГЭ или ОГЭ, и по какому предмету?", "requirement_state": "ASK_EXAM_TYPE"}
 
 
-def test_generate_reply_sets_handoff_when_answer_is_uncertain(db_sessionmaker):
+def test_generate_reply_does_not_handoff_for_schedule_question(db_sessionmaker):
     with db_sessionmaker() as db:
         conversation = Conversation(openline_chat_id="chat-fallback")
         db.add(conversation)
@@ -65,12 +65,12 @@ def test_generate_reply_sets_handoff_when_answer_is_uncertain(db_sessionmaker):
             reply_job=None,
         )
 
-        assert result.handoff_reason == "Нужна помощь менеджера"
-        assert conversation.need_human is True
-        assert "к какому экзамену готовитесь" not in result.draft.draft_text.lower()
+        assert result.handoff_reason is None
+        assert conversation.need_human is False
+        assert "подберем удобное расписание" in result.draft.draft_text.lower()
 
 
-def test_generate_reply_skips_llm_rewrite_for_uncertain_fallback(db_sessionmaker):
+def test_generate_reply_does_not_force_manager_handoff_with_llm_rewrite(db_sessionmaker):
     with db_sessionmaker() as db:
         conversation = Conversation(openline_chat_id="chat-fallback-llm")
         db.add(conversation)
@@ -88,9 +88,64 @@ def test_generate_reply_skips_llm_rewrite_for_uncertain_fallback(db_sessionmaker
             reply_job=None,
         )
 
-        assert result.handoff_reason == "Нужна помощь менеджера"
-        assert result.draft.llm_used is False
-        assert "к какому экзамену готовитесь" not in result.draft.draft_text.lower()
+        assert result.handoff_reason is None
+        assert conversation.need_human is False
+
+
+def test_generate_reply_trial_time_question_mark_does_not_trigger_manager_handoff(db_sessionmaker):
+    with db_sessionmaker() as db:
+        conversation = Conversation(
+            openline_chat_id="chat-fallback-trial-time",
+            state="INVITE_TRIAL",
+            meta={"exam_type": "ЕГЭ", "subject": "история"},
+        )
+        db.add(conversation)
+        db.flush()
+
+        result = generate_reply_draft(
+            db,
+            conversation=conversation,
+            incoming_text="Мне в 15:40 удобно?",
+            history=[],
+            source="whatsapp",
+            meta={"exam_type": "ЕГЭ", "subject": "история"},
+            kb_service=_StubKB(_empty_snapshot()),
+            llm_service=None,
+            reply_job=None,
+        )
+
+        assert result.handoff_reason is None
+        assert conversation.need_human is False
+        text = result.draft.draft_text.lower()
+        assert "записываю на 15:40" in text
+        assert "уточню информацию и вернусь" not in text
+        assert "родителем или учеником" in text
+
+
+def test_generate_reply_signup_question_does_not_trigger_uncertainty_handoff(db_sessionmaker):
+    with db_sessionmaker() as db:
+        conversation = Conversation(openline_chat_id="chat-fallback-signup")
+        db.add(conversation)
+        db.flush()
+
+        result = generate_reply_draft(
+            db,
+            conversation=conversation,
+            incoming_text="Здравствуйте, я хочу записаться на историю ОГЭ. Как это можно сделать?",
+            history=[],
+            source="whatsapp",
+            meta={},
+            kb_service=_StubKB(_empty_snapshot()),
+            llm_service=None,
+            reply_job=None,
+        )
+
+        assert result.handoff_reason is None
+        assert conversation.need_human is False
+        text = result.draft.draft_text.lower()
+        assert "уточню информацию и вернусь" not in text
+        assert "записаться можно через бесплатный пробный урок" in text
+        assert "какое время вам удобно для бесплатного пробного урока" in text
 
 
 def test_bitrix_comment_contains_manager_help_marker():

@@ -24,6 +24,24 @@ def test_done_state_does_not_force_any_trailing_question():
     assert ensure_ends_with_question("Текст без вопроса.", state="DONE", meta={}) == "Текст без вопроса."
 
 
+def test_invite_trial_question_does_not_repeat_slots():
+    question = question_for_state("INVITE_TRIAL", meta={"trial_slots_text": "10:30, 11:10"})
+    assert "какое время вам удобно" in question.lower()
+    assert "слоты" not in question.lower()
+
+
 def test_ask_exam_type_asks_math_level_for_ege():
     question = question_for_state("ASK_EXAM_TYPE", meta={"exam_type": "ЕГЭ", "subject": "математика"})
     assert "база или профиль" in question.lower()
+
+
+def test_ask_exam_type_strips_foreign_stage_questions():
+    text = (
+        "Предлагаю пробный урок.\n\n"
+        "Удобно время?\n\n"
+        "Подскажите, к какому экзамену готовитесь — ЕГЭ или ОГЭ, и по какому предмету?"
+    )
+    result = ensure_ends_with_question(text, state="ASK_EXAM_TYPE", meta={})
+    assert "пробный урок" in result.lower()
+    assert "удобно время?" not in result.lower()
+    assert result.lower().count("к какому экзамену готовитесь") == 1

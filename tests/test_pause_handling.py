@@ -14,6 +14,7 @@ class TestPauseIntentExtraction:
         assert extract_pause_intent("не сейчас") == "later"
         assert extract_pause_intent("чуть позже") == "later"
         assert extract_pause_intent("потом уточню") == "later"
+        assert extract_pause_intent("подождите, позже отвечу") in {"later", "confirm_later"}
 
     def test_detects_confirm_later_intent(self):
         assert extract_pause_intent("дам знать") == "confirm_later"

@@ -38,8 +38,8 @@ class Settings(BaseSettings):
 
     reply_debounce_enabled: bool = Field(default=False)
     reply_debounce_seconds: int = Field(default=15)
-    reply_early_flush_seconds: int = Field(default=5)
-    reply_max_wait_seconds: int = Field(default=60)
+    reply_early_flush_seconds: int = Field(default=15)
+    reply_max_wait_seconds: int = Field(default=15)
     reply_worker_poll_seconds: float = Field(default=1.0)
     reply_worker_max_attempts: int = Field(default=5)
     reply_worker_lock_timeout_seconds: int = Field(default=90)
@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     openai_model: str = Field(default="gpt-4o")
     openai_base_url: str = Field(default="https://api.openai.com/v1")
     openai_timeout_seconds: float = Field(default=10.0)
+    llm_rewrite_funnel_enabled: bool = Field(default=False)
+    llm_facts_assist_enabled: bool = Field(default=False)
+    llm_facts_assist_mode: str = Field(default="shadow")
 
     @field_validator("kb_spreadsheet_id")
     @classmethod

@@ -144,3 +144,54 @@ def test_non_payment_question_does_not_add_payment_block():
     text = result.draft_text.lower()
     assert "оплат" not in text
     assert "платеж" not in text
+
+
+def test_signup_question_with_exam_subject_invites_trial_without_fallback():
+    kb = _snapshot(
+        schedule=[
+            ScheduleItem(subject="История", time="10:30"),
+            ScheduleItem(subject="История", time="11:10"),
+        ]
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    result = orchestrator.generate_draft(
+        "Здравствуйте, я хочу записаться на историю ОГЭ. Как это можно сделать?",
+        current_state="NEW",
+        meta={},
+        source="whatsapp",
+    )
+
+    text = result.draft_text.lower()
+    assert "уточню информацию и вернусь" not in text
+    assert "записаться можно через бесплатный пробный урок" in text
+    assert "по истории сейчас есть свободные слоты" in text
+    assert "10:30" in text
+    assert "11:10" in text
+    assert "подскажите, пожалуйста, какое время вам удобно для бесплатного пробного урока?" in text
+
+
+def test_individual_price_question_uses_individual_price_row():
+    kb = _snapshot(
+        prices=[
+            PriceRow(raw_subject="Физика ЕГЭ", price_text="Один урок 800 р.", exam_type="ЕГЭ"),
+            PriceRow(
+                raw_subject="Физика ЕГЭ (индивидуальные)",
+                price_text="Стоимость 8800 рублей в месяц за 8 уроков по часу.",
+                exam_type="ЕГЭ",
+                lesson_format="индивидуальные",
+            ),
+        ]
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    result = orchestrator.generate_draft(
+        "Сколько стоит индивидуальное занятие по физике ЕГЭ?",
+        current_state="INVITE_TRIAL",
+        meta={"subject": "физика", "exam_type": "ЕГЭ"},
+        source="whatsapp",
+    )
+
+    text = result.draft_text.lower()
+    assert "8800" in text
+    assert "один урок 800" not in text

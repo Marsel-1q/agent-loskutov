@@ -4,11 +4,16 @@ import re
 from typing import Any
 
 from assistant_loskutov.dialog.facts import (
+    message_asks_exam_prep,
+    message_asks_lesson_format,
     message_asks_online_format,
     message_asks_payment,
     message_asks_price,
     message_asks_schedule,
+    message_asks_signup,
+    message_asks_teacher,
 )
+from assistant_loskutov.dialog.teachers import format_teacher_directory, get_teacher_name
 from assistant_loskutov.kb.models import KnowledgeBaseSnapshot, Tariff
 
 PLAN_B_PRESENTATION_TEXT = (
@@ -108,23 +113,35 @@ def _format_schedule(kb: KnowledgeBaseSnapshot, *, subject: str | None = None, l
 
 
 def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) -> str | None:
-    if not kb.schedule or not subject:
+    if not kb.schedule:
         return None
 
-    subject_norm = _normalize_value(subject)
+    subject_norm = _normalize_value(subject) if subject else None
     seen: set[str] = set()
     slots: list[str] = []
     for item in kb.schedule:
-        if not item.subject or not item.time:
+        if not item.time:
             continue
-        item_subject = _normalize_value(item.subject)
-        if item_subject != subject_norm and subject_norm not in item_subject and item_subject not in subject_norm:
+        if subject_norm and item.subject:
+            item_subject = _normalize_value(item.subject)
+            if item_subject != subject_norm and subject_norm not in item_subject and item_subject not in subject_norm:
+                continue
+        elif subject_norm and not item.subject:
             continue
         value = item.time.strip()
         if not value or value in seen:
             continue
         seen.add(value)
         slots.append(value)
+
+    # Fallback: return generic trial slots when subject-specific rows are absent.
+    if subject_norm and not slots:
+        for item in kb.schedule:
+            value = (item.time or "").strip()
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            slots.append(value)
 
     if not slots:
         return None
@@ -164,6 +181,9 @@ def _find_price_text(
     if not kb.prices:
         return None
 
+    def is_individual(raw: str) -> bool:
+        return "инд" in _normalize_key(raw)
+
     candidates = kb.prices
 
     if exam_type:
@@ -186,13 +206,29 @@ def _find_price_text(
     if not candidates:
         return None
 
-    wants_individual = bool(lesson_format and _normalize_key(lesson_format).startswith("инд"))
+    format_norm = _normalize_key(lesson_format) if lesson_format else ""
+    wants_individual = format_norm.startswith("инд")
+    wants_group = format_norm.startswith("групп")
     if wants_individual:
-        individual = [row for row in candidates if "инд" in _normalize_key(row.raw_subject)]
+        individual = [
+            row
+            for row in candidates
+            if is_individual(row.raw_subject)
+            or (row.lesson_format and _normalize_key(row.lesson_format).startswith("инд"))
+        ]
         if individual:
             candidates = individual
+    elif wants_group:
+        group = [
+            row
+            for row in candidates
+            if not is_individual(row.raw_subject)
+            and not (row.lesson_format and _normalize_key(row.lesson_format).startswith("инд"))
+        ]
+        if group:
+            candidates = group
     else:
-        non_individual = [row for row in candidates if "инд" not in _normalize_key(row.raw_subject)]
+        non_individual = [row for row in candidates if not is_individual(row.raw_subject)]
         if non_individual:
             candidates = non_individual
 
@@ -341,6 +377,34 @@ def _find_online_answer(kb: KnowledgeBaseSnapshot) -> str:
     return "Да, занятия проходят онлайн. Подключение обычно по ссылке, это удобно и без лишних сложностей."
 
 
+def _format_lesson_format_answer(kb: KnowledgeBaseSnapshot) -> str:
+    faq_answer = _find_faq_answer(kb, "Это индивидуальные уроки или групповые?")
+    if faq_answer:
+        return faq_answer
+    return (
+        "Можно заниматься и индивидуально, и в группе. "
+        "После пробного урока подберем формат, который Вам удобнее."
+    )
+
+
+def _format_exam_prep_answer(*, subject: str | None, exam_type: str | None) -> str:
+    if subject and exam_type:
+        return f"Да, по {subject} готовлю к {exam_type}."
+    if subject:
+        return f"Да, по {subject} готовлю к ОГЭ и ЕГЭ."
+    if exam_type:
+        return f"Да, готовлю к {exam_type} по профильным предметам."
+    return "Да, готовлю к ОГЭ и ЕГЭ."
+
+
+def _format_teacher_answer(*, subject: str | None) -> str:
+    if subject:
+        teacher = get_teacher_name(subject)
+        if teacher:
+            return f"По предмету «{subject}» занятия ведет {teacher}."
+    return format_teacher_directory()
+
+
 _STATE_SCENARIOS: dict[str, list[str]] = {
     "ASK_EXAM_TYPE": ["уточнение экзамена", "экзамен", "ask_exam"],
     "INVITE_TRIAL": ["приглашение на пробный", "приглашение на пробник", "invite_trial"],
@@ -406,6 +470,10 @@ def compose_base_draft(
     asked_schedule = message_asks_schedule(incoming_text)
     asked_online = message_asks_online_format(incoming_text)
     asked_payment = message_asks_payment(incoming_text)
+    asked_lesson_format = message_asks_lesson_format(incoming_text)
+    asked_exam_prep = message_asks_exam_prep(incoming_text)
+    asked_teacher = message_asks_teacher(incoming_text)
+    asked_signup = message_asks_signup(incoming_text)
 
     if response_state == "FAQ_ANSWERING":
         # НЕ добавляем захардкоженные вступительные фразы — LLM сам естественно ответит
@@ -431,24 +499,89 @@ def compose_base_draft(
             if faq_answer:
                 parts.append(faq_answer)
             else:
-                parts.append("Оплата обычно проходит удобным способом, но точный вариант уточню и вернусь.")
+                parts.append("Оплата обычно по ссылке или QR-коду за месяц вперед. Можно выбрать удобную дату платежа.")
 
         if asked_schedule:
             if schedule:
                 parts.append(schedule)
             else:
-                parts.append("Расписание уточню и напишу.")
+                parts.append("После пробного урока подберем удобное расписание под Ваше время.")
 
         if asked_online and not asked_price and not asked_schedule and not asked_payment:
             parts.append(_find_online_answer(kb))
 
-        if not asked_price and not asked_schedule and not asked_online and not asked_payment:
+        if asked_lesson_format and not asked_price and not asked_schedule and not asked_online and not asked_payment:
+            parts.append(_format_lesson_format_answer(kb))
+
+        if asked_exam_prep and not asked_price and not asked_schedule and not asked_online and not asked_payment:
+            parts.append(_format_exam_prep_answer(subject=subject, exam_type=exam_type))
+
+        if asked_teacher and not asked_price and not asked_schedule and not asked_online and not asked_payment:
+            parts.append(_format_teacher_answer(subject=subject))
+
+        if (
+            asked_signup
+            and not asked_price
+            and not asked_schedule
+            and not asked_online
+            and not asked_payment
+            and not asked_lesson_format
+            and not asked_exam_prep
+            and not asked_teacher
+        ):
+            if requirement_state == "INVITE_TRIAL":
+                parts.append("Записаться можно через бесплатный пробный урок.")
+                if not trial_invite_sent:
+                    parts.append(
+                        "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
+                    )
+                if trial_slots and subject:
+                    subject_prepositional = _subject_for_preposition(subject)
+                    parts.append(f"По {subject_prepositional} сейчас есть свободные слоты: {trial_slots}.")
+                elif trial_slots:
+                    parts.append(f"Сейчас есть свободные слоты для пробного урока: {trial_slots}.")
+            elif requirement_state == "ASK_ROLE":
+                trial_time_value = meta.get("trial_time")
+                trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
+                if trial_time:
+                    parts.append(f"Записываю на {trial_time})")
+                else:
+                    parts.append("Остался один шаг для завершения записи.")
+            elif requirement_state == "SEND_VK_LINK":
+                parts.append("Для завершения записи напишите, пожалуйста, в ВК по ссылке ниже.")
+                if vk_url:
+                    parts.append(vk_url)
+            elif requirement_state == "PAUSE":
+                parts.append("Хорошо, напишите, когда будете готовы продолжить запись.")
+            elif requirement_state == "DONE":
+                parts.append("Запись уже оформлена. Продолжим в ВК.")
+            else:
+                parts.append("Запись начинается с бесплатного пробного урока.")
+
+        if (
+            not asked_price
+            and not asked_schedule
+            and not asked_online
+            and not asked_payment
+            and not asked_lesson_format
+            and not asked_exam_prep
+            and not asked_teacher
+            and not asked_signup
+        ):
             faq_answer = _find_faq_answer(kb, incoming_text)
             if faq_answer:
                 parts.append(faq_answer)
 
         if not parts:
-            parts.append("Уточню информацию и вернусь к Вам)")
+            if requirement_state == "ASK_ROLE":
+                trial_time_value = meta.get("trial_time")
+                trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
+                if trial_time:
+                    parts.append(f"Записываю на {trial_time})")
+                else:
+                    parts.append("Уточню информацию и вернусь к Вам)")
+            else:
+                parts.append("Уточню информацию и вернусь к Вам)")
 
     should_append_funnel_step = response_state != "FAQ_ANSWERING"
     if requirement_state == "INVITE_TRIAL" and should_append_funnel_step:
@@ -461,15 +594,13 @@ def compose_base_draft(
             if trial_slots and subject:
                 subject_prepositional = _subject_for_preposition(subject)
                 parts.append(f"По {subject_prepositional} сейчас есть свободные слоты: {trial_slots}.")
+        elif trial_slots:
+            parts.append(f"Сейчас есть свободные слоты для пробного урока: {trial_slots}.")
     elif requirement_state == "ASK_ROLE" and should_append_funnel_step:
         trial_time_value = meta.get("trial_time")
         trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
         if trial_time:
             parts.append(f"Записываю на {trial_time})")
-        parts.append(
-            "Перед тем как пришлю ссылку для продолжения общения, хочу уточнить: "
-            "общаюсь с родителем или учеником?"
-        )
     elif requirement_state == "SEND_VK_LINK" and should_append_funnel_step:
         role_value = meta.get("role")
         role = role_value.strip().lower() if isinstance(role_value, str) else ""

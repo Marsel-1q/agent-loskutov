@@ -18,7 +18,7 @@ _SUBJECT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 _ROLE_PARENT = re.compile(
     r"\b("
-    r"мама|папа|родител[ьи]|отец|мать|"
+    r"мам(а|ой|е|у)?|пап(а|ой|е|у)?|родител(ь|ем|я|ю|е|и|ей)?|отец|отцом|мать|"
     r"сын(ок|а|у|ом|е)?|"
     r"доч(ь|ка|ке|кой|ку|ери)?|"
     r"реб[её]н(ок|ка|ку|ком|ке)|"
@@ -28,6 +28,7 @@ _ROLE_PARENT = re.compile(
 )
 _ROLE_STUDENT = re.compile(
     r"\b("
+    r"ученик(а|у|ом|е)?|учениц(а|е|у|ей)?|школьник(а|у|ом|е)?|школьниц(а|е|у|ей)?|"
     r"я\s*(ученик|ученица|школьник|школьница|учащийся)|"
     r"я\s*(в|из)\s*(9|10|11)\s*класс(е|а)?|"
     r"я\s*сдаю|"
@@ -48,15 +49,24 @@ _PAUSE_INTENT = re.compile(
     r"подума(ю|ем)|позже|потом|пока не знаю|возможно|"
     r"уточню?|уточним|спрошу?|посоветуюсь|посовещаюсь|"
     r"не\s*сейчас|чуть\s*позже|перезвон|на\s*связи|"
-    r"напишу\s*позже|дам\s*знать|свяжусь"
+    r"напишу\s*позже|дам\s*знать|свяжусь|"
+    r"подожд(ите|и|у|ем)|верн(усь|емся)|отвечу\s*позже"
     r")\b",
     re.IGNORECASE,
 )
-_CONFIRM_LATER = re.compile(r"\b(дам знать|свяжусь|напишу|позвоню|отпишусь)\b", re.IGNORECASE)
-_RE_TIME = re.compile(r"\b([01]?\d|2[0-3]):[0-5]\d\b")
+_CONFIRM_LATER = re.compile(
+    r"\b(дам знать|свяжусь|напишу|позвоню|отпишусь|вернусь|отвечу\s*позже)\b",
+    re.IGNORECASE,
+)
+_RE_TIME_HHMM = re.compile(r"\b([01]?\d|2[0-3])\s*[:.\-]\s*([0-5]\d)\b")
+_RE_TIME_COMPACT = re.compile(r"\b([01]\d|2[0-3])([0-5]\d)\b")
+_RE_TIME_HOUR_ONLY = re.compile(r"\b(?:в|на)\s*([01]?\d|2[0-3])\b(?!\s*[:.\-]\s*\d)", re.IGNORECASE)
 _RE_TRIAL_TIME_NOT_SUITABLE = re.compile(
     r"(не\s*подход(ит|ят)\s*(ни\s*одно|ни\s*один)\s*(из\s*предложенн(ых|ого))?\s*(время|слот|окно)?"
     r"|не\s*подход(ит|ят)\s*(время|слот|окно|времена|слоты|окна)"
+    r"|это\s*время\s*не\s*подход(ит|ят)"
+    r"|мне\s*это\s*время\s*не\s*подход(ит|ят)"
+    r"|неудобно\s*в\s*это\s*время"
     r"|ни\s*одно\s*(из\s*предложенн(ых|ого)\s*)?(время|слот|окно)"
     r"|нет\s*подходящ(его|их)\s*(времени|слотов|окон)"
     r"|все\s*(времена|слоты|окна)\s*неудобн(ы|ые|о)"
@@ -65,7 +75,14 @@ _RE_TRIAL_TIME_NOT_SUITABLE = re.compile(
 )
 _RE_PRESENTATION_CONTEXT = re.compile(r"\b(презентац(ия|ию|ии|ией)?|видео|ролик)\b", re.IGNORECASE)
 _RE_CLEAN = re.compile(r"[^a-zа-яё0-9\s]", re.IGNORECASE)
-_RE_INDIVIDUAL = re.compile(r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую))?)\b", re.IGNORECASE)
+_RE_INDIVIDUAL = re.compile(
+    r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую|ое))?)\b",
+    re.IGNORECASE,
+)
+_RE_GROUP = re.compile(
+    r"\b(групп(а|е|у|ой)|группов(ые|ый|ого|ом|ой|ую|ое)|вебинар(ы|ов|е|ом)?)\b",
+    re.IGNORECASE,
+)
 _RE_ONLINE = re.compile(r"\b(онлайн|online|дистанцион|удаленн|удаленно)\b", re.IGNORECASE)
 _RE_GRADE = re.compile(
     r"\b(5|6|7|8|9|10|11)\s*(?:класс(?:а|е|у|ом|ы|ах|ам)?|кл\.?)\b",
@@ -77,12 +94,29 @@ _RE_GRADE_CASED = re.compile(
 )
 _RE_PRICE_QUESTION = re.compile(r"\b(цен\w*|стоимост\w*|сколько\s+стоит|прайс)\b", re.IGNORECASE)
 _RE_SCHEDULE_QUESTION = re.compile(
-    r"\b(расписани\w*|когда\s+занят\w*|когда\s+урок\w*|время\s+занят\w*|время\s+урок\w*|дни\s+занят\w*)\b",
+    r"\b(расписани\w*|когда\s+занят\w*|когда\s+урок\w*|время\s+занят\w*|время\s+урок\w*|дни\s+занят\w*|какое\s+время|какие\s+слот\w*)\b",
     re.IGNORECASE,
 )
 _RE_PAYMENT_QUESTION = re.compile(r"\b(оплат(а|ить|ы)|плат(еж|ить|а)|рассрочк|предоплат)\b", re.IGNORECASE)
 _RE_MATH_BASE = re.compile(r"\b(база|баз(а|у|ой)|базовый)\b", re.IGNORECASE)
 _RE_MATH_PROFILE = re.compile(r"\b(профиль|профил(ь|я|ю|ем)|профильный)\b", re.IGNORECASE)
+_RE_LESSON_FORMAT_QUESTION = re.compile(
+    r"\b(индивидуальн\w*|групп\w*|вебинар\w*|формат\w*\s+занят\w*|какой\s+формат)\b",
+    re.IGNORECASE,
+)
+_RE_EXAM_PREP_QUESTION = re.compile(
+    r"\b(готов(ите|ишь|ите\s*ли)?|подготовк\w*|к\s+экзамен\w*|к\s+огэ|к\s+егэ)\b",
+    re.IGNORECASE,
+)
+_RE_TEACHER_QUESTION = re.compile(
+    r"\b(кто\s+вед(ет|ёт)|кто\s+препода(ет|ёт)|кто\s+репетитор|как\s+зовут\s+преподавател\w*|имя\s+преподавател\w*)\b",
+    re.IGNORECASE,
+)
+_RE_SIGNUP_QUESTION = re.compile(
+    r"\b(запис(аться|ать|ываться|ываться)|как\s+записать(ся)?|как\s+начать|"
+    r"как\s+это\s+можно\s+сделать|что\s+нужно\s+для\s+записи)\b",
+    re.IGNORECASE,
+)
 
 _GREETING_PHRASES = [
     "привет",
@@ -130,7 +164,7 @@ def extract_trial_interest(text: str) -> str | None:
         return "thinking"
 
     has_trial_context = bool(_TRIAL_CONTEXT.search(text))
-    has_time = bool(_RE_TIME.search(text))
+    has_time = extract_trial_time(text) is not None
     if has_trial_context or has_time:
         if _YES.search(text):
             return "yes"
@@ -140,6 +174,8 @@ def extract_trial_interest(text: str) -> str | None:
 def extract_lesson_format(text: str) -> str | None:
     if _RE_INDIVIDUAL.search(text):
         return "индивидуальные"
+    if _RE_GROUP.search(text):
+        return "групповые"
     return None
 
 
@@ -151,12 +187,35 @@ def extract_math_level(text: str) -> str | None:
     return None
 
 
-def extract_trial_time(text: str) -> str | None:
-    match = _RE_TIME.search(text)
+def _normalize_time(hour: int, minute: int) -> str:
+    return f"{hour:02d}:{minute:02d}"
+
+
+def extract_trial_time_hour_only(text: str) -> str | None:
+    match = _RE_TIME_HOUR_ONLY.search(text)
     if not match:
         return None
-    value = match.group(0).strip()
-    return value or None
+    hour = int(match.group(1))
+    return f"{hour:02d}"
+
+
+def extract_trial_time(text: str) -> str | None:
+    match_hhmm = _RE_TIME_HHMM.search(text)
+    if match_hhmm:
+        hour = int(match_hhmm.group(1))
+        minute = int(match_hhmm.group(2))
+        return _normalize_time(hour, minute)
+
+    match_compact = _RE_TIME_COMPACT.search(text)
+    if match_compact:
+        hour = int(match_compact.group(1))
+        minute = int(match_compact.group(2))
+        return _normalize_time(hour, minute)
+
+    hour_only = extract_trial_time_hour_only(text)
+    if hour_only:
+        return f"{hour_only}:00"
+    return None
 
 
 def extract_trial_time_not_suitable(text: str) -> str | None:
@@ -258,6 +317,22 @@ def message_asks_online_format(text: str) -> bool:
     return bool(_RE_ONLINE.search(text))
 
 
+def message_asks_lesson_format(text: str) -> bool:
+    return bool(_RE_LESSON_FORMAT_QUESTION.search(text))
+
+
+def message_asks_exam_prep(text: str) -> bool:
+    return bool(_RE_EXAM_PREP_QUESTION.search(text))
+
+
+def message_asks_teacher(text: str) -> bool:
+    return bool(_RE_TEACHER_QUESTION.search(text))
+
+
+def message_asks_signup(text: str) -> bool:
+    return bool(_RE_SIGNUP_QUESTION.search(text))
+
+
 def _is_smalltalk(text: str) -> bool:
     lowered = text.strip().lower()
     if not lowered:
@@ -337,6 +412,9 @@ def extract_facts(text: str) -> dict[str, str]:
     trial_time = extract_trial_time(text)
     if trial_time:
         facts["trial_time"] = trial_time
+    trial_time_hour_only = extract_trial_time_hour_only(text)
+    if trial_time_hour_only:
+        facts["trial_time_hour_only"] = trial_time_hour_only
 
     trial_time_not_suitable = extract_trial_time_not_suitable(text)
     if trial_time_not_suitable:
@@ -349,6 +427,11 @@ def extract_facts(text: str) -> dict[str, str]:
     grade = extract_grade(text)
     if grade is not None:
         facts["grade"] = str(grade)
+        if "exam_type" not in facts:
+            if grade == 9:
+                facts["exam_type"] = "ОГЭ"
+            elif grade in {10, 11}:
+                facts["exam_type"] = "ЕГЭ"
 
     pause_intent = extract_pause_intent(text)
     if pause_intent:

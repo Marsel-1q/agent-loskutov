@@ -230,7 +230,13 @@ class KnowledgeBaseService:
                 continue
             exam_match = self._RE_EXAM.search(raw_subject)
             exam_type = exam_match.group(1).upper() if exam_match else None
-            lesson_format = "индивидуальные" if "инд" in raw_subject.lower() else None
+            lowered_subject = raw_subject.lower()
+            if "инд" in lowered_subject:
+                lesson_format = "индивидуальные"
+            elif "групп" in lowered_subject or "вебинар" in lowered_subject:
+                lesson_format = "групповые"
+            else:
+                lesson_format = None
             price_rows.append(
                 PriceRow(
                     raw_subject=raw_subject,
@@ -392,4 +398,3 @@ class KnowledgeBaseService:
             if rule:
                 rules.append(rule)
         return rules
-

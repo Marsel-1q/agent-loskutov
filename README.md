@@ -140,9 +140,9 @@ OPENAI_MODEL=gpt-4o
 - `BITRIX_LEAD_FIELD_PRIORITY` — UF‑поле лида для `priority` (`P1..P5`).
 - `ALERTS_WEBHOOK_URL` — опциональный URL для POST-алертов при `reply_job FAILED` (если пусто, алерт только в логах).
 - `REPLY_DEBOUNCE_ENABLED` — включает новый async debounce-режим (`true/false`).
-- `REPLY_DEBOUNCE_SECONDS` — базовое окно тишины перед ответом (по умолчанию `15`).
-- `REPLY_EARLY_FLUSH_SECONDS` — ранний flush (по умолчанию `5`), когда уже собраны ключевые факты (`exam_type` + `subject`).
-- `REPLY_MAX_WAIT_SECONDS` — максимальная длина окна агрегации (по умолчанию `60`).
+- `REPLY_DEBOUNCE_SECONDS` — базовое окно тишины перед ответом (по умолчанию `120`).
+- `REPLY_EARLY_FLUSH_SECONDS` — ранний flush (по умолчанию `120`), когда уже собраны ключевые факты (`exam_type` + `subject`).
+- `REPLY_MAX_WAIT_SECONDS` — максимальная длина окна агрегации (по умолчанию `120`).
 - `REPLY_WORKER_POLL_SECONDS` — интервал опроса очереди worker-ом.
 - `REPLY_WORKER_MAX_ATTEMPTS` — максимум попыток обработки job.
 - `REPLY_WORKER_LOCK_TIMEOUT_SECONDS` — TTL lock для `PROCESSING` job (после истечения job переедет в `RETRY`).
@@ -153,6 +153,9 @@ OPENAI_MODEL=gpt-4o
 - `OPENAI_MODEL` — модель (например, `gpt-4o`).
 - `OPENAI_BASE_URL` — базовый URL OpenAI API (по умолчанию `https://api.openai.com/v1`).
 - `OPENAI_TIMEOUT_SECONDS` — таймаут LLM (сек).
+- `LLM_REWRITE_FUNNEL_ENABLED` — разрешает LLM переформулировать ответы в funnel-state (`ASK_EXAM_TYPE/INVITE_TRIAL/ASK_ROLE/SEND_VK_LINK`) с последующей state-aware валидацией и fallback на deterministic draft.
+- `LLM_FACTS_ASSIST_ENABLED` — включает LLM-помощник извлечения фактов (`true/false`).
+- `LLM_FACTS_ASSIST_MODE` — режим помощника фактов: `shadow` (только лог) или `enforce` (валидированные факты применяются).
 
 ## Режимы работы `/bitrix/events`
 
@@ -217,4 +220,3 @@ curl -sS -X POST "https://b24-vq00ys.bitrix24.ru/rest/event.bind.json" \
   -d "handler=https://unslotted-noncombustive-romelia.ngrok-free.dev/bitrix/events"
   
 ```
-

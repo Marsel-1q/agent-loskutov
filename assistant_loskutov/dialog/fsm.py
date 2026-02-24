@@ -46,13 +46,21 @@ def _has_trial_or_presentation_choice(meta: dict[str, Any]) -> bool:
     return has_trial_time or has_presentation
 
 
+def _has_role(meta: dict[str, Any]) -> bool:
+    role = meta.get("role")
+    return isinstance(role, str) and bool(role.strip())
+
+
 def _has_pause_intent(meta: dict[str, Any]) -> bool:
     """Проверяет, хочет ли клиент взять паузу."""
     return meta.get("pause_intent") in {"thinking", "later", "confirm_later"}
 
 
 def decide_fsm(current_state: str, meta: dict[str, Any], *, has_question: bool) -> FSMDecision:
-    need_answer_faq = has_question or current_state == STATE_FAQ_ANSWERING
+    # FAQ is transient response mode, not a sticky stored state.
+    # Even if stale FAQ_ANSWERING leaked into current_state from old data,
+    # we answer FAQ only when the current client message is actually a question.
+    need_answer_faq = has_question
     
     # Если клиент хочет паузу — не пушим по воронке
     if _has_pause_intent(meta):
@@ -70,6 +78,8 @@ def decide_fsm(current_state: str, meta: dict[str, Any], *, has_question: bool) 
         requirement = STATE_DONE
     elif not _has_trial_or_presentation_choice(meta):
         requirement = STATE_INVITE_TRIAL
+    elif not _has_role(meta):
+        requirement = STATE_ASK_ROLE
     else:
         requirement = STATE_SEND_VK_LINK
 

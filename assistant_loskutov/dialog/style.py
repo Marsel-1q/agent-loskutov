@@ -7,9 +7,12 @@ def question_for_state(state: str, *, meta: dict | None = None) -> str:
         exam_type = meta.get("exam_type")
         subject = meta.get("subject")
         math_level = meta.get("math_level")
+        subject_is_math = str(subject or "").strip().lower() == "математика"
+        if subject_is_math and not str(math_level or "").strip() and not str(exam_type or "").strip():
+            return "Подскажите, пожалуйста, по математике нужна подготовка к ОГЭ или ЕГЭ? Если ЕГЭ — база или профиль?"
         if (
             str(exam_type or "").strip().upper() == "ЕГЭ"
-            and str(subject or "").strip().lower() == "математика"
+            and subject_is_math
             and not str(math_level or "").strip()
         ):
             return "Подскажите, пожалуйста, по математике нужен ЕГЭ база или профиль?"
@@ -46,6 +49,17 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
     lines = [line.rstrip() for line in text.splitlines()]
     while lines and not lines[-1].strip():
         lines.pop()
+
+    if state == "ASK_EXAM_TYPE":
+        # Remove stray questions from other funnel stages if they leaked into text.
+        allow_markers = ("экзамен", "предмет", "база", "профиль", "огэ", "егэ")
+        cleaned_lines: list[str] = []
+        for line in lines:
+            lowered = line.strip().lower()
+            if "?" in lowered and not any(marker in lowered for marker in allow_markers):
+                continue
+            cleaned_lines.append(line)
+        lines = cleaned_lines
 
     if not lines:
         return required_question
