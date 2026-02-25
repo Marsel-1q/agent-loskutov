@@ -62,20 +62,6 @@ async def bitrix_events(
     except BitrixEventParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # ===== TEMPORARY: log auth for debugging Bitrix integration =====
-    _auth_block = payload.get("auth") or payload.get("AUTH") or {}
-    if isinstance(_auth_block, dict):
-        _access_token = _auth_block.get("access_token") or _auth_block.get("ACCESS_TOKEN")
-        _domain = _auth_block.get("domain") or _auth_block.get("DOMAIN")
-        _client_endpoint = _auth_block.get("client_endpoint") or _auth_block.get("CLIENT_ENDPOINT")
-        logger.warning(
-            "BITRIX_AUTH_DEBUG domain=%s client_endpoint=%s access_token=%s",
-            _domain, _client_endpoint, _access_token,
-        )
-    else:
-        logger.warning("BITRIX_AUTH_DEBUG no auth block in payload, keys=%s", list(payload.keys()))
-    # ===== END TEMPORARY =====
-
     # CRM Activity events are intentionally ignored: OpenLines contains cleaner client text.
     if is_crm_activity_event(payload):
         logger.info("Skipping CRM Activity event - processing only OpenLines events")
