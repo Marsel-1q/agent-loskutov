@@ -203,10 +203,10 @@ expires_in
 Обрати внимание на URL: без /rest/1/<token>/ — тут обычный /rest/... + auth=....
 
 ```bash
-curl -sS -X POST "https://b24-vq00ys.bitrix24.ru/rest/event.bind.json" \
+curl -sS -X POST "https://b24-o0ycsw.bitrix24.ru/rest/20135/k1ofkoeen3pitzdh/" \
   -d "auth=ACCESS_TOKEN" \
   -d "event=ONCRMACTIVITYADD" \
-  -d "handler=https://parodistically-indicatory-lesa.ngrok-free.dev/bitrix/events"
+  -d "handler=https://ai-loskutov.testant.online/bitrix/events"
 
 curl -sS -X POST "https://b24-vq00ys.bitrix24.ru/rest/event.bind.json" \
   -d "auth=ACCESS_TOKEN" \
