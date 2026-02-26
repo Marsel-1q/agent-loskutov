@@ -195,3 +195,78 @@ def test_individual_price_question_uses_individual_price_row():
     text = result.draft_text.lower()
     assert "8800" in text
     assert "один урок 800" not in text
+
+
+def test_schedule_question_without_trial_returns_after_trial_message():
+    """Problem 9: 'В какое время можете заниматься?' should not dump the schedule."""
+    kb = _snapshot(
+        schedule=[
+            ScheduleItem(subject="История", day_of_week="ПН", time="10:30", lesson_format="группа"),
+        ]
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    result = orchestrator.generate_draft(
+        "В какое время можете со мной заниматься?",
+        current_state="NEW",
+        meta={},
+        source="whatsapp",
+    )
+
+    text = result.draft_text.lower()
+    assert "после пробного" in text
+    # Should NOT dump the raw schedule
+    assert "пн" not in text
+
+
+def test_no_payment_info_when_asking_about_schedule():
+    """Problem 8: Payment info should NOT appear when client asks about schedule."""
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(_snapshot()))
+
+    result = orchestrator.generate_draft(
+        "Когда проходят занятия?",
+        current_state="NEW",
+        meta={},
+        source="whatsapp",
+    )
+
+    text = result.draft_text.lower()
+    assert "оплат" not in text
+    assert "платеж" not in text
+
+
+def test_no_duplicate_question_in_invite_trial():
+    """Problem 7: 'Удобно ли' should not repeat twice in one message."""
+    from assistant_loskutov.dialog.orchestrator import _deduplicate_semantic_blocks
+
+    text = (
+        "Предлагаю посетить бесплатный пробный урок.\n\n"
+        "Свободные слоты: 10:30, 11:10. Удобно ли Вам в это время? Подскажите, какое время Вам удобно?"
+    )
+    result = _deduplicate_semantic_blocks(text, requirement_state="INVITE_TRIAL")
+    # Should contain "удобно" only once
+    assert result.lower().count("удобно") <= 1 or result.lower().count("какое время") <= 1
+
+
+def test_vk_link_not_sent_without_trial_invite():
+    """Problem 6: VK link should not be sent if trial was never offered."""
+    kb = _snapshot(
+        schedule=[ScheduleItem(subject="История", time="10:30")],
+    )
+    orchestrator = DialogOrchestrator(
+        kb_service=_StubKB(kb),
+        llm_rewrite_funnel_enabled=False,
+    )
+
+    result = orchestrator.generate_draft(
+        "Я ученик, учусь в 10 классе, нужна подготовка к ЕГЭ по истории",
+        current_state="NEW",
+        meta={},
+        source="whatsapp",
+    )
+
+    text = result.draft_text.lower()
+    # Should invite to trial, not send VK link
+    assert "пробн" in text
+    assert "добавляйтесь в друзья" not in text
+

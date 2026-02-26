@@ -79,6 +79,10 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
         "родителем или учеником",
         "какому экзамену готовитесь",
         "какое время вам удобно",
+        "какое время удобно",
+        "удобно ли",
+        "удобно будет",
+        "подскажите пожалуйста какое время",
         "по какому предмету",
         "егэ база или профиль",
         "как вы подписаны в вк",
@@ -86,6 +90,8 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
         "дайте знать",
         "когда определитесь",
         "буду ждать",
+        "время вам удобно",
+        "какой слот удобен",
     ]
     
     # Check if required question or its key phrase is in the text

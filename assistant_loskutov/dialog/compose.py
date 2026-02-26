@@ -494,7 +494,7 @@ def compose_base_draft(
             else:
                 parts.append("Пока не вижу точную стоимость по вашему запросу, уточню и вернусь.")
 
-        if asked_payment and not asked_price:
+        if asked_payment and not asked_price and not asked_schedule and not asked_signup:
             faq_answer = _find_faq_answer(kb, incoming_text)
             if faq_answer:
                 parts.append(faq_answer)
@@ -502,7 +502,9 @@ def compose_base_draft(
                 parts.append("Оплата обычно по ссылке или QR-коду за месяц вперед. Можно выбрать удобную дату платежа.")
 
         if asked_schedule:
-            if schedule:
+            if not trial_invite_sent and requirement_state in {"ASK_EXAM_TYPE", "INVITE_TRIAL"}:
+                parts.append("После пробного занятия сможем подобрать удобное для вас время.")
+            elif schedule:
                 parts.append(schedule)
             else:
                 parts.append("После пробного урока подберем удобное расписание под Ваше время.")
@@ -602,23 +604,34 @@ def compose_base_draft(
         if trial_time:
             parts.append(f"Записываю на {trial_time})")
     elif requirement_state == "SEND_VK_LINK" and should_append_funnel_step:
-        role_value = meta.get("role")
-        role = role_value.strip().lower() if isinstance(role_value, str) else ""
-        if "род" in role:
+        if not trial_invite_sent:
+            # Guard: don't send VK link without first inviting to trial
             parts.append(
-                f"{vk_url} перешлите, пожалуйста, эту ссылку ребенку. Пусть добавляется в друзья — "
-                "там расскажу, как подключиться.\n\n"
-                "Обязательно напишите фамилию и имя ребенка и Ваш номер телефона, привязанный к WhatsApp. "
-                "Это нужно, чтобы я смог(ла) найти его заявку в ВК и отправить информацию насчет пробного занятия."
+                "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
             )
-        elif "уч" in role:
-            parts.append(
-                f"{vk_url} добавляйтесь в друзья — там расскажу, как подключиться.\n\n"
-                "Обязательно напишите, как Вы подписаны в ВК, и Ваш номер телефона, привязанный к WhatsApp. "
-                "Это нужно, чтобы я смог(ла) найти вашу заявку и отправить информацию насчет пробного занятия."
-            )
+            if trial_slots and subject:
+                subject_prepositional = _subject_for_preposition(subject)
+                parts.append(f"По {subject_prepositional} сейчас есть свободные слоты: {trial_slots}.")
+            elif trial_slots:
+                parts.append(f"Сейчас есть свободные слоты для пробного урока: {trial_slots}.")
         else:
-            parts.append(f"{vk_url}\n\nНапишите, пожалуйста, туда, и я продолжу.")
+            role_value = meta.get("role")
+            role = role_value.strip().lower() if isinstance(role_value, str) else ""
+            if "род" in role:
+                parts.append(
+                    f"{vk_url} перешлите, пожалуйста, эту ссылку ребенку. Пусть добавляется в друзья — "
+                    "там расскажу, как подключиться.\n\n"
+                    "Обязательно напишите фамилию и имя ребенка и Ваш номер телефона, привязанный к WhatsApp. "
+                    "Это нужно, чтобы я смог(ла) найти его заявку в ВК и отправить информацию насчет пробного занятия."
+                )
+            elif "уч" in role:
+                parts.append(
+                    f"{vk_url} добавляйтесь в друзья — там расскажу, как подключиться.\n\n"
+                    "Обязательно напишите, как Вы подписаны в ВК, и Ваш номер телефона, привязанный к WhatsApp. "
+                    "Это нужно, чтобы я смог(ла) найти вашу заявку и отправить информацию насчет пробного занятия."
+                )
+            else:
+                parts.append(f"{vk_url}\n\nНапишите, пожалуйста, туда, и я продолжу.")
     elif requirement_state == "PAUSE":
         # Клиент хочет паузу — мягкий ответ без давления
         pause_intent = meta.get("pause_intent", "thinking")

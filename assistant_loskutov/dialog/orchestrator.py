@@ -158,9 +158,42 @@ def _deduplicate_semantic_blocks(text: str, *, requirement_state: str) -> str:
     cleaned = text.strip()
     if not cleaned:
         return cleaned
+
+    # Phase 1: sentence-level dedup within each paragraph for key phrases
+    _SENTENCE_DEDUP_PHRASES = [
+        "удобно",
+        "какое время",
+        "родителем или учеником",
+        "к какому экзамену",
+        "предлагаю посетить",
+        "пробный урок",
+    ]
+
+    def _dedup_sentences_in_block(block: str) -> str:
+        sentences = re.split(r"(?<=[.?!])\s+", block)
+        if len(sentences) <= 1:
+            return block
+        seen_phrases: set[str] = set()
+        result: list[str] = []
+        for sentence in sentences:
+            lowered = sentence.lower()
+            matched_phrase: str | None = None
+            for phrase in _SENTENCE_DEDUP_PHRASES:
+                if phrase in lowered:
+                    matched_phrase = phrase
+                    break
+            if matched_phrase is not None and matched_phrase in seen_phrases:
+                continue  # duplicate sentence with same semantic phrase
+            if matched_phrase is not None:
+                seen_phrases.add(matched_phrase)
+            result.append(sentence)
+        return " ".join(result)
+
+    # Phase 2: block-level dedup (original logic)
     blocks = [block.strip() for block in re.split(r"\n\s*\n", cleaned) if block.strip()]
+    blocks = [_dedup_sentences_in_block(block) for block in blocks]
     if len(blocks) <= 1:
-        return cleaned
+        return "\n\n".join(blocks)
     seen: set[str] = set()
     deduped: list[str] = []
     for block in blocks:

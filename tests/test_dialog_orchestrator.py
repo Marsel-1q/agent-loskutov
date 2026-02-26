@@ -49,7 +49,7 @@ def test_orchestrator_marks_vk_link_sent_and_finishes():
     )
     orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
 
-    meta = {"exam_type": "ЕГЭ", "subject": "обществознание", "trial_time": "11:10", "role": "родитель"}
+    meta = {"exam_type": "ЕГЭ", "subject": "обществознание", "trial_time": "11:10", "role": "родитель", "trial_invite_sent": True}
     result = orchestrator.generate_draft(
         "11:10",
         current_state="INVITE_TRIAL",
@@ -445,7 +445,7 @@ def test_orchestrator_full_funnel_with_dotted_time_then_role_then_vk():
     first = orchestrator.generate_draft(
         "11.10",
         current_state="INVITE_TRIAL",
-        meta={"exam_type": "ЕГЭ", "subject": "история"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
         source="whatsapp",
     )
     assert first.stored_state == "ASK_ROLE"
@@ -477,7 +477,7 @@ def test_orchestrator_ask_role_accepts_phrase_with_student_case_and_sends_vk():
     result = orchestrator.generate_draft(
         "С учеником",
         current_state="ASK_ROLE",
-        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_time": "15:40"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_time": "15:40", "trial_invite_sent": True},
         source="whatsapp",
     )
     assert result.stored_state == "DONE"
@@ -984,7 +984,7 @@ def test_orchestrator_rejects_send_vk_candidate_without_vk_link():
     result = orchestrator.generate_draft(
         "Как оплачивать?",
         current_state="ASK_ROLE",
-        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_time": "11:10", "role": "ученик"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_time": "11:10", "role": "ученик", "trial_invite_sent": True},
         source="whatsapp",
     )
     assert result.stored_state == "DONE"

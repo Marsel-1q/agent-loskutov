@@ -67,7 +67,7 @@ def test_generate_reply_does_not_handoff_for_schedule_question(db_sessionmaker):
 
         assert result.handoff_reason is None
         assert conversation.need_human is False
-        assert "подберем удобное расписание" in result.draft.draft_text.lower()
+        assert "после пробного" in result.draft.draft_text.lower()
 
 
 def test_generate_reply_does_not_force_manager_handoff_with_llm_rewrite(db_sessionmaker):
