@@ -77,7 +77,7 @@ def test_subject_phrase_uses_correct_case_for_history():
         source="whatsapp",
     )
 
-    assert "по истории уточню" in result.draft_text.lower()
+    assert "к какому экзамену готовитесь" in result.draft_text.lower()
     assert "по история" not in result.draft_text.lower()
 
 

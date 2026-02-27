@@ -630,6 +630,8 @@ class DialogOrchestrator:
             and decision.requirement_state == "INVITE_TRIAL"
         ):
             base_draft = "Ответ на сообщение клиента о времени пробного урока."
+        if not base_draft.strip() and decision.response_state == "FAQ_ANSWERING":
+            base_draft = "Ответ на вопрос клиента."
         # Mark uncertain answers before LLM rewrite so manager handoff does not depend
         # on model phrasing.
         base_lowered = base_draft.lower()
@@ -657,7 +659,7 @@ class DialogOrchestrator:
             self._llm_service is not None
             and not needs_manager_help
             and rewrite_allowed_by_state
-            and bool(base_draft.strip())
+            and (bool(base_draft.strip()) or decision.response_state == "FAQ_ANSWERING")
         )
         if self._llm_service is not None and not llm_can_rewrite:
             logger.info(
@@ -896,6 +898,9 @@ class DialogOrchestrator:
                     llm_error = "llm_candidate_rejected_missing_required_fragment"
 
         final_text = _deduplicate_semantic_blocks(final_text, requirement_state=decision.requirement_state)
+        # Strip internal stubs that should never reach the end user
+        for _stub in ("Ответ на вопрос клиента.", "Ответ на сообщение клиента о времени пробного урока."):
+            final_text = final_text.replace(_stub, "").strip()
         if needs_manager_help:
             final_text = final_text.strip() or "Уточню информацию и вернусь к Вам)"
         else:

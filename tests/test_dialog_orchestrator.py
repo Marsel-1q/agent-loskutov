@@ -82,7 +82,7 @@ def test_orchestrator_handles_math_subject_and_moves_to_invite_trial():
     assert result.meta["exam_type"] == "ОГЭ"
     assert result.meta["subject"] == "математика"
     assert result.stored_state == "INVITE_TRIAL"
-    assert "уточню" in result.draft_text.lower()
+    assert "пробн" in result.draft_text.lower()
 
 
 def test_orchestrator_extracts_society_from_inflection_and_selects_tariff():

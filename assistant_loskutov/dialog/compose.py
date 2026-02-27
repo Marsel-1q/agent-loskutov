@@ -515,19 +515,15 @@ def compose_base_draft(
         # Добавляем только конкретную информацию (цены, расписание)
 
         if asked_price:
-            if not subject and not exam_type:
-                parts.append(
-                    "Для точной цены уточню: к ЕГЭ или ОГЭ готовитесь и по какому предмету?"
-                )
-            elif subject and not exam_type:
-                subject_prepositional = _subject_for_preposition(subject)
-                parts.append(f"По {subject_prepositional} уточню: готовитесь к ЕГЭ или ОГЭ?")
-            elif price_text:
+            if price_text:
                 parts.append(price_text)
             elif tariffs:
                 parts.append(tariffs)
-            else:
+            elif subject and exam_type and (kb.prices or kb.tariffs):
+                # KB has price data but nothing matched — needs manager help
                 parts.append("Пока не вижу точную стоимость по вашему запросу, уточню и вернусь.")
+            # Else: missing exam/subject — don't generate phrasing;
+            # LLM + ensure_ends_with_question will ask the funnel question
 
         if asked_payment and not asked_price and not asked_schedule and not asked_signup:
             faq_answer = _find_faq_answer(kb, incoming_text)
@@ -614,8 +610,11 @@ def compose_base_draft(
                     parts.append(f"Записываю на {trial_time})")
                 else:
                     parts.append("Уточню информацию и вернусь к Вам)")
-            else:
+            elif requirement_state not in {"ASK_EXAM_TYPE", "INVITE_TRIAL", "SEND_VK_LINK"}:
                 parts.append("Уточню информацию и вернусь к Вам)")
+            # For ASK_EXAM_TYPE, INVITE_TRIAL, SEND_VK_LINK:
+            # leave empty — LLM generates from context,
+            # ensure_ends_with_question is safety net
 
     should_append_funnel_step = response_state != "FAQ_ANSWERING"
     if requirement_state == "INVITE_TRIAL" and should_append_funnel_step:
