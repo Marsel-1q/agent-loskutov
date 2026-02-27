@@ -16,6 +16,7 @@ from assistant_loskutov.dialog.compose import (
 )
 from assistant_loskutov.dialog.facts import (
     extract_facts,
+    extract_trial_time,
     message_asks_price,
     message_has_question,
 )
@@ -242,6 +243,26 @@ def _resolve_trial_time_candidate(
         return None
     if normalized_trial_time in slot_times:
         return normalized_trial_time
+    return None
+
+
+def _extract_proposed_time_from_history(
+    history: Sequence[tuple[str, str]],
+) -> str | None:
+    """Extract the last trial time proposed by the assistant from history.
+
+    Scans assistant draft messages (newest first) for patterns like
+    'в 15:40 по московскому' or 'провести пробное в HH:MM'.
+    """
+    for direction, text in reversed(list(history)):
+        if direction != "out_draft" or not isinstance(text, str):
+            continue
+        lowered = text.lower()
+        if "пробн" not in lowered and "удобно" not in lowered:
+            continue
+        time_match = _RE_SLOT_TIME.search(text)
+        if time_match:
+            return _normalize_hhmm(int(time_match.group(1)), int(time_match.group(2)))
     return None
 
 
@@ -599,6 +620,16 @@ class DialogOrchestrator:
             use_templates=False,
             offer_presentation_plan_b=offer_presentation_plan_b,
         )
+        # When client responds to a sent trial invite (e.g. "да, удобно"),
+        # compose_base_draft may return empty because the invite text is not repeated.
+        # Provide a minimal stub so LLM rewrite is not blocked by base_empty check.
+        if (
+            not base_draft.strip()
+            and current_state == "INVITE_TRIAL"
+            and bool(updated_meta.get("trial_invite_sent"))
+            and decision.requirement_state == "INVITE_TRIAL"
+        ):
+            base_draft = "Ответ на сообщение клиента о времени пробного урока."
         # Mark uncertain answers before LLM rewrite so manager handoff does not depend
         # on model phrasing.
         base_lowered = base_draft.lower()
@@ -740,7 +771,29 @@ class DialogOrchestrator:
                 llm_response = self._llm_service.rewrite_draft(base_draft, context=context)
                 candidate_text = llm_response.get("draft_text", base_draft)
                 llm_requirement_state = llm_response.get("requirement_state", decision.requirement_state)
-                
+                llm_trial_time_response = llm_response.get("trial_time_response")
+
+                # LLM-based trial time classification
+                if current_state == "INVITE_TRIAL" and llm_trial_time_response:
+                    if llm_trial_time_response == "not_accepted":
+                        logger.info("llm_trial_time_not_accepted — triggering Plan B")
+                        updated_meta["trial_time_not_suitable"] = "yes"
+                        if not offer_presentation_plan_b:
+                            offer_presentation_plan_b = True
+                            updated_meta["trial_plan_b_sent"] = True
+                    elif llm_trial_time_response == "accepted":
+                        logger.info("llm_trial_time_accepted")
+                        # Extract the actual time: first try client's message, then history
+                        if not updated_meta.get("trial_time"):
+                            trial_time_extracted = extract_trial_time(incoming_text)
+                            if not trial_time_extracted and history:
+                                # Client said "да, удобно" without time → get it from last assistant draft
+                                trial_time_extracted = _extract_proposed_time_from_history(history)
+                                logger.info("extracted_proposed_time_from_history=%s", trial_time_extracted)
+                            if trial_time_extracted:
+                                updated_meta["trial_time"] = trial_time_extracted
+                                updated_meta["trial_interest"] = "yes"
+
                 # If LLM decides to change the state (e.g., to answer a question without pushing funnel)
                 if llm_requirement_state != decision.requirement_state and llm_requirement_state in {
                     "ASK_EXAM_TYPE", "INVITE_TRIAL", "ASK_ROLE", "SEND_VK_LINK", "FAQ_ANSWERING", "PAUSE", "DONE"

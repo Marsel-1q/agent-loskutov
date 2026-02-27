@@ -18,7 +18,7 @@ def test_openai_service_rewrite_draft_happy_path():
     service = OpenAIService(OpenAIConfig(api_key="sk-test", model="gpt-4o", base_url="https://api.openai.com/v1"), client=client)
 
     result = service.rewrite_draft("\u0427\u0435\u0440\u043d\u043e\u0432\u0438\u043a", context="state=ASK_EXAM_TYPE")
-    assert result == {"draft_text": "\u041f\u0435\u0440\u0435\u0444\u0440\u0430\u0437\u0438\u0440\u043e\u0432\u0430\u043d\u043e?", "requirement_state": "ASK_EXAM_TYPE"}
+    assert result == {"draft_text": "\u041f\u0435\u0440\u0435\u0444\u0440\u0430\u0437\u0438\u0440\u043e\u0432\u0430\u043d\u043e?", "requirement_state": "ASK_EXAM_TYPE", "trial_time_response": None}
     assert seen["auth"] == "Bearer sk-test"
     assert str(seen["url"]).endswith("/chat/completions")
 
@@ -57,7 +57,7 @@ def test_openai_service_uses_responses_api_for_gpt5_models():
     )
 
     result = service.rewrite_draft("\u0427\u0435\u0440\u043d\u043e\u0432\u0438\u043a", context="ctx")
-    assert result == {"draft_text": "\u041e\u0442\u0432\u0435\u0442 \u0438\u0437 responses", "requirement_state": "ASK_EXAM_TYPE"}
+    assert result == {"draft_text": "\u041e\u0442\u0432\u0435\u0442 \u0438\u0437 responses", "requirement_state": "ASK_EXAM_TYPE", "trial_time_response": None}
     assert str(seen["url"]).endswith("/responses")
 
 
@@ -76,7 +76,8 @@ def test_openai_service_falls_back_to_responses_on_400():
         client=client,
     )
 
-    assert service.rewrite_draft("\u0427\u0435\u0440\u043d\u043e\u0432\u0438\u043a", context="ctx") == {"draft_text": "\u041e\u043a", "requirement_state": "ASK_EXAM_TYPE"}
+    result = service.rewrite_draft("\u0427\u0435\u0440\u043d\u043e\u0432\u0438\u043a", context="ctx")
+    assert result == {"draft_text": "\u041e\u043a", "requirement_state": "ASK_EXAM_TYPE", "trial_time_response": None}
     assert any(path.endswith("/chat/completions") for path in calls)
     assert any(path.endswith("/responses") for path in calls)
 

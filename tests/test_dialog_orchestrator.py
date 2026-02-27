@@ -1126,3 +1126,81 @@ def test_orchestrator_llm_facts_assist_runs_even_when_role_already_detected():
     )
     assert llm.propose_calls == 1
     assert result.meta.get("trial_time") == "11:10"
+
+
+@dataclass
+class _AcceptedTrialLLM:
+    """Stub LLM that simulates accepting a proposed trial time."""
+
+    def rewrite_draft(self, draft: str, *, context: str) -> dict[str, str]:  # noqa: ARG002
+        return {
+            "draft_text": "Записываю на 15:40)\n\nХочу уточнить: я сейчас общаюсь с родителем или учеником?",
+            "requirement_state": "ASK_ROLE",
+            "trial_time_response": "accepted",
+        }
+
+
+def test_orchestrator_accepted_trial_extracts_time_from_history():
+    """When client says 'да, удобно' (no time in text), extract proposed time from history."""
+    kb = KnowledgeBaseSnapshot(
+        tariffs=[],
+        prices=[],
+        schedule=[ScheduleItem(subject="Биология", time="15:40")],
+        faq=[],
+        templates={},
+        links={},
+        vk_links={"биология": "https://vk.com/bio"},
+    )
+    llm = _AcceptedTrialLLM()
+    orchestrator = DialogOrchestrator(
+        kb_service=_StubKB(kb),
+        llm_service=llm,  # type: ignore[arg-type]
+        llm_rewrite_funnel_enabled=True,
+    )
+
+    history = [
+        ("in", "Здравствуйте, хочу подготовиться к ЕГЭ по биологии"),
+        ("out_draft", "Предлагаю посетить бесплатный пробный урок.\n\nУдобно будет провести пробное в 15:40 по московскому времени?"),
+    ]
+    result = orchestrator.generate_draft(
+        "Да, удобно",
+        current_state="INVITE_TRIAL",
+        meta={"exam_type": "ЕГЭ", "subject": "биология", "trial_invite_sent": True},
+        source="whatsapp",
+        history=history,
+    )
+    # The key fix: trial_time should be extracted from history, not from "Да, удобно"
+    assert result.meta.get("trial_time") == "15:40", f"Expected trial_time=15:40, got {result.meta.get('trial_time')}"
+    assert result.meta.get("trial_interest") == "yes"
+    assert result.stored_state == "ASK_ROLE"
+    assert "родителем или учеником" in result.draft_text.lower()
+    # Should NOT re-ask about time
+    assert "какое время" not in result.draft_text.lower()
+
+
+def test_orchestrator_single_slot_no_fallback_question():
+    """First trial invite should propose ONE time slot, not ask 'какое время удобно'."""
+    kb = KnowledgeBaseSnapshot(
+        tariffs=[],
+        prices=[],
+        schedule=[ScheduleItem(subject="История", time="10:30, 11:10, 15:40")],
+        faq=[],
+        templates={},
+        links={},
+        vk_links={},
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    result = orchestrator.generate_draft(
+        "Хочу подготовку к ЕГЭ по истории",
+        current_state="NEW",
+        meta={},
+        source="whatsapp",
+    )
+    assert result.stored_state == "INVITE_TRIAL"
+    lowered = result.draft_text.lower()
+    # Should contain a concrete time proposal
+    assert "удобно будет провести пробное" in lowered
+    assert "10:30" in lowered
+    # Should NOT contain "какое время вам удобно" fallback
+    assert "какое время вам удобно" not in lowered

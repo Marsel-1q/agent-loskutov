@@ -92,6 +92,7 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
         "буду ждать",
         "время вам удобно",
         "какой слот удобен",
+        "записываю на",
     ]
     
     # Check if required question or its key phrase is in the text
