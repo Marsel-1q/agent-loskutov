@@ -14,6 +14,7 @@ variables:
   PROD_TAG: server-a-shell
   DEV_NETWORK: devserver_default
   PROD_NETWORK: auditor_default
+  DEV_NGINX: main_nginx
 
 build:
   stage: build
@@ -85,6 +86,7 @@ deploy dev:
     - docker pull $DOCKER_IMAGE || true
     - cp $ENV_DEV docker/.env
     - docker compose --env-file docker/.env -f docker/docker-compose.yml up -d --force-recreate
+    - docker restart $DEV_NGINX
   tags:
     - $DEV_TAG
   rules:
