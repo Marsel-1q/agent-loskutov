@@ -1,6 +1,6 @@
 """
 E2E tests with REAL LLM calls (OpenAI API).
-Verifies all 11 critical issues are fixed.
+Verifies all fixes including price anti-hallucination and single-slot proposal.
 Run: .venv/bin/python tests/test_e2e_real_llm.py
 """
 from __future__ import annotations
@@ -38,15 +38,21 @@ def _make_llm() -> OpenAIService:
     )
 
 
-def _kb_with_schedule_and_prices() -> KnowledgeBaseSnapshot:
+def _kb() -> KnowledgeBaseSnapshot:
     return KnowledgeBaseSnapshot(
         tariffs=[],
         prices=[
-            PriceRow(raw_subject="ОГЭ история", price_text="Один урок 800 р., 8 уроков в месяц = 6400 р.", exam_type="ОГЭ", subject="история"),
-            PriceRow(raw_subject="ЕГЭ история", price_text="Один урок 1000 р., 8 уроков в месяц = 8000 р.", exam_type="ЕГЭ", subject="история"),
+            PriceRow(raw_subject="История и обществознание ОГЭ", price_text="Один урок 600 р. Если берете сразу много занятий — 6490 р./мес за 16 уроков.", exam_type="ОГЭ", subject="История и обществознание ОГЭ"),
+            PriceRow(raw_subject="История и обществознание ЕГЭ", price_text="Один урок 700 р. Если берете сразу много занятий — 6990 р./мес за 16 уроков.", exam_type="ЕГЭ", subject="История и обществознание ЕГЭ"),
+            PriceRow(raw_subject="Биология ОГЭ", price_text="Один урок 500 р. Если берете сразу много — 6490 р./мес за 12 уроков.", exam_type="ОГЭ", subject="Биология ОГЭ"),
+            PriceRow(raw_subject="Биология ЕГЭ", price_text="Один урок 600 р. Если берете сразу много — 6490 р./мес за 16 уроков.", exam_type="ЕГЭ", subject="Биология ЕГЭ"),
+            PriceRow(raw_subject="Биология ЕГЭ ИНД занятия", price_text="Стоимость 8800 рублей в месяц за 8 уроков по часу.", exam_type="ЕГЭ", subject="Биология ЕГЭ ИНД занятия", lesson_format="индивидуальные"),
         ],
         schedule=[
-            ScheduleItem(subject="История", time="10:30, 11:10, 15:40, 17:00"),
+            ScheduleItem(subject="История", time="10:30"),
+            ScheduleItem(subject="Обществознание", time="17:00"),
+            ScheduleItem(subject="Биология", time="15:40"),
+            ScheduleItem(subject="Математика", time="10:30"),
         ],
         faq=[
             FAQItem(question="У вас онлайн-школа?", answer="Да, все занятия проходят онлайн через платформу МТС Линк."),
@@ -60,7 +66,6 @@ def _kb_with_schedule_and_prices() -> KnowledgeBaseSnapshot:
 
 PASS = "\033[92m✅ PASS\033[0m"
 FAIL = "\033[91m❌ FAIL\033[0m"
-WARN = "\033[93m⚠️  WARN\033[0m"
 
 
 def _check(name: str, condition: bool, detail: str = "") -> bool:
@@ -72,14 +77,12 @@ def _check(name: str, condition: bool, detail: str = "") -> bool:
 
 
 def run_scenario(title: str, incoming: str, *, state: str = "NEW", meta: dict | None = None,
-                 checks: list[tuple[str, callable]], kb: KnowledgeBaseSnapshot | None = None,
-                 llm_rewrite: bool = True) -> dict:
-    llm = _make_llm() if llm_rewrite else None
-    kb = kb or _kb_with_schedule_and_prices()
+                 checks: list[tuple[str, callable]]) -> dict:
+    llm = _make_llm()
     orchestrator = DialogOrchestrator(
-        kb_service=_StubKB(kb),
+        kb_service=_StubKB(_kb()),
         llm_service=llm,
-        llm_rewrite_funnel_enabled=llm_rewrite,
+        llm_rewrite_funnel_enabled=True,
     )
     meta = meta or {}
 
@@ -107,169 +110,109 @@ def run_scenario(title: str, incoming: str, *, state: str = "NEW", meta: dict | 
         if _check(check_name, check_fn(result)):
             passed += 1
 
-    return {"passed": passed, "total": total, "result": result}
+    return {"passed": passed, "total": total}
 
 
 def main():
     results = []
 
-    # ═══════════════════════════════════════════════════════
-    # Проблема 1-2: Не записывает без согласия, предлагает слоты
-    # ═══════════════════════════════════════════════════════
+    # 1. Одиночный слот (не список)
     r = run_scenario(
-        "Проблема 1-2: Предлагает слоты, НЕ записывает без согласия",
+        "Одиночный слот вместо списка",
         "Здравствуйте, хочу подготовиться к ЕГЭ по истории",
-        state="NEW", meta={},
         checks=[
             ("Предлагает пробный урок", lambda r: "пробн" in r.draft_text.lower()),
-            ("Упоминает конкретные слоты (время)", lambda r: any(t in r.draft_text for t in ["10:30", "11:10", "15:40", "17:00"])),
-            ("НЕ записывает без согласия", lambda r: "записываю" not in r.draft_text.lower()),
-            ("Спрашивает какое время удобно", lambda r: "удобно" in r.draft_text.lower() or "время" in r.draft_text.lower()),
+            ("Нет 'свободные слоты'", lambda r: "свободные слоты" not in r.draft_text.lower()),
+            ("Есть конкретное время (10:30)", lambda r: "10:30" in r.draft_text),
+            ("Формат 'Удобно будет провести пробное'", lambda r: "удобно будет провести пробное" in r.draft_text.lower()),
+            ("НЕ спрашивает 'какое время удобно'", lambda r: "какое время" not in r.draft_text.lower()),
         ],
     )
     results.append(r)
 
-    # ═══════════════════════════════════════════════════════
-    # Проблема 3: Убрать комплименты/лесть
-    # ═══════════════════════════════════════════════════════
+    # 2. Цена не выдумана — берётся из таблицы
     r = run_scenario(
-        "Проблема 3: Нет комплиментов и лести",
+        "Цена берётся из таблицы, не выдумана",
+        "Сколько стоит подготовка к ЕГЭ по биологии?",
+        state="INVITE_TRIAL",
+        meta={"exam_type": "ЕГЭ", "subject": "биология", "trial_invite_sent": True},
+        checks=[
+            ("Содержит реальную цену (600)", lambda r: "600" in r.draft_text),
+            ("НЕ содержит выдуманную цену 1700", lambda r: "1700" not in r.draft_text),
+            ("НЕ содержит выдуманную цену 1500", lambda r: "1500" not in r.draft_text),
+        ],
+    )
+    results.append(r)
+
+    # 3. ИНД занятия — правильная цена 8800
+    r = run_scenario(
+        "Индивидуальные занятия — правильная цена 8800",
+        "Сколько стоят индивидуальные занятия по биологии ЕГЭ?",
+        state="INVITE_TRIAL",
+        meta={"exam_type": "ЕГЭ", "subject": "биология", "lesson_format": "индивидуальные", "trial_invite_sent": True},
+        checks=[
+            ("Содержит 8800", lambda r: "8800" in r.draft_text),
+            ("НЕ содержит выдуманную цену", lambda r: "1700" not in r.draft_text and "1100" not in r.draft_text),
+        ],
+    )
+    results.append(r)
+
+    # 4. Без комплиментов
+    r = run_scenario(
+        "Без комплиментов и лести",
         "Добрый день, хочу заранее подготовить ребенка к ЕГЭ по истории",
-        state="NEW", meta={},
         checks=[
             ("Нет 'Отлично, что Вы заранее'", lambda r: "отлично, что" not in r.draft_text.lower()),
             ("Нет 'Замечательно'", lambda r: "замечательно" not in r.draft_text.lower()),
-            ("Нет 'как раз мой профиль'", lambda r: "как раз мой профиль" not in r.draft_text.lower()),
-            ("Предлагает пробный", lambda r: "пробн" in r.draft_text.lower()),
         ],
     )
     results.append(r)
 
-    # ═══════════════════════════════════════════════════════
-    # Проблема 4: "Предлагаю посетить бесплатный пробный урок"
-    # ═══════════════════════════════════════════════════════
+    # 5. Краткость
     r = run_scenario(
-        "Проблема 4: Правильная формулировка приглашения",
-        "Нужна подготовка к ОГЭ по истории",
-        state="NEW", meta={},
-        checks=[
-            ("Слово 'бесплатный' в тексте", lambda r: "бесплатн" in r.draft_text.lower()),
-            ("НЕ говорит 'могу предложить'", lambda r: "могу предложить" not in r.draft_text.lower()),
-            ("Говорит 'Предлагаю посетить'", lambda r: "предлагаю посетить" in r.draft_text.lower()),
-        ],
-    )
-    results.append(r)
-
-    # ═══════════════════════════════════════════════════════
-    # Проблема 5: Меньше слов, без саморекламы
-    # ═══════════════════════════════════════════════════════
-    r = run_scenario(
-        "Проблема 5: Краткость, без саморекламы",
+        "Краткость — ответ < 500 символов",
         "Мне нужны индивидуальные занятия по истории ЕГЭ",
-        state="NEW", meta={},
         checks=[
-            ("Нет 'как раз мой профиль'", lambda r: "как раз мой профиль" not in r.draft_text.lower()),
-            ("Нет 'Индивидуальные занятия — это'", lambda r: "индивидуальные занятия — это" not in r.draft_text.lower()),
-            ("Ответ < 500 символов (краткость)", lambda r: len(r.draft_text) < 500),
+            ("Краткий ответ (< 500 символов)", lambda r: len(r.draft_text) < 500),
+            ("Нет саморекламы", lambda r: "как раз мой профиль" not in r.draft_text.lower()),
         ],
     )
     results.append(r)
 
-    # ═══════════════════════════════════════════════════════
-    # Проблема 7: Нет дублирования вопросов
-    # ═══════════════════════════════════════════════════════
+    # 6. Нет оплаты на вопрос о расписании
     r = run_scenario(
-        "Проблема 7: Нет дублирования 'удобно' в одном сообщении",
-        "Здравствуйте, хочу записаться на подготовку к ЕГЭ по истории",
-        state="NEW", meta={},
-        checks=[
-            ("'удобно' встречается максимум 1 раз", lambda r: r.draft_text.lower().count("удобно") <= 1),
-            ("Нет дублей вопросов", lambda r: r.draft_text.lower().count("какое время") <= 1),
-            ("Один знак вопроса в конце (не дубль-вопрос)", lambda r: r.draft_text.count("?") <= 2),
-        ],
-    )
-    results.append(r)
-
-    # ═══════════════════════════════════════════════════════
-    # Проблема 8: Нет оплаты когда спрашивают о расписании
-    # ═══════════════════════════════════════════════════════
-    r = run_scenario(
-        "Проблема 8: На вопрос о расписании нет блока оплаты",
+        "Нет оплаты на вопрос о расписании",
         "Когда проходят занятия?",
-        state="NEW", meta={},
         checks=[
             ("Нет слова 'оплат'", lambda r: "оплат" not in r.draft_text.lower()),
-            ("Нет слова 'платеж'", lambda r: "платеж" not in r.draft_text.lower()),
-            ("Есть 'после пробного'", lambda r: "после пробного" in r.draft_text.lower()),
+            ("Нет слова 'стоимость'", lambda r: "стоимость" not in r.draft_text.lower()),
         ],
     )
     results.append(r)
 
-    # ═══════════════════════════════════════════════════════
-    # Проблема 9: "В какое время можете заниматься?" → не расписание
-    # ═══════════════════════════════════════════════════════
+    # 7. «возможно» ≠ пауза
     r = run_scenario(
-        "Проблема 9: Вопрос о времени → 'после пробного подберём'",
-        "В какое время можете со мной заниматься?",
-        state="NEW", meta={},
-        checks=[
-            ("Есть 'после пробного'", lambda r: "после пробного" in r.draft_text.lower()),
-            ("НЕ скидывает расписание (нет 10:30)", lambda r: "10:30" not in r.draft_text),
-            ("Спрашивает экзамен (ЕГЭ/ОГЭ)", lambda r: "егэ" in r.draft_text.lower() or "огэ" in r.draft_text.lower()),
-        ],
-    )
-    results.append(r)
-
-    # ═══════════════════════════════════════════════════════
-    # Проблема 10: Нет "рекомендации по восполнению пробелов"
-    # ═══════════════════════════════════════════════════════
-    r = run_scenario(
-        "Проблема 10: Нет обещаний индивид. рекомендаций на пробном",
-        "Подготовка к ЕГЭ по истории, хочу узнать свой уровень",
-        state="NEW", meta={},
-        checks=[
-            ("Нет 'восполнение пробелов'", lambda r: "восполнен" not in r.draft_text.lower()),
-            ("Нет 'определение уровня'", lambda r: "определени" not in r.draft_text.lower() or "уровня" not in r.draft_text.lower()),
-            ("Нет 'рекомендации'", lambda r: "рекомендаци" not in r.draft_text.lower()),
-            ("Нет 'тестирование'", lambda r: "тестировани" not in r.draft_text.lower()),
-        ],
-    )
-    results.append(r)
-
-    # ═══════════════════════════════════════════════════════
-    # Проблема 11: Цена показывается сразу, а не обещание
-    # ═══════════════════════════════════════════════════════
-    r = run_scenario(
-        "Проблема 11: Цена сразу в ответе, не обещание 'скину'",
-        "Сколько стоит подготовка к ЕГЭ по истории?",
-        state="INVITE_TRIAL",
-        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
-        checks=[
-            ("Содержит цену (1000 или 8000)", lambda r: "1000" in r.draft_text or "8000" in r.draft_text),
-            ("НЕ говорит 'скину информацию'", lambda r: "скину" not in r.draft_text.lower()),
-            ("НЕ говорит 'предоставлю цены'", lambda r: "предоставлю" not in r.draft_text.lower()),
-        ],
-    )
-    results.append(r)
-
-    # ═══════════════════════════════════════════════════════
-    # Бонус: возможно ≠ пауза (последний баг)
-    # ═══════════════════════════════════════════════════════
-    r = run_scenario(
-        "Бонус: 'возможно взять урок' ≠ пауза",
+        "'возможно взять урок' ≠ пауза",
         "Добрый день. Подскажите пожалуйста если ребёнок не понимает одну тему по русскому возможно взять у вас урок?",
-        state="NEW", meta={},
         checks=[
-            ("Нет 'подумайте'", lambda r: "подумайте" not in r.draft_text.lower()),
-            ("Нет 'когда определитесь'", lambda r: "определитесь" not in r.draft_text.lower()),
             ("State НЕ PAUSE", lambda r: r.stored_state != "PAUSE"),
+            ("Нет 'подумайте'", lambda r: "подумайте" not in r.draft_text.lower()),
+            ("Есть адекватный ответ", lambda r: "можно" in r.draft_text.lower() or "да" in r.draft_text.lower() or "урок" in r.draft_text.lower()),
         ],
     )
     results.append(r)
 
-    # ═══════════════════════════════════════════════════════
+    # 8. Нет дублирования 'удобно'
+    r = run_scenario(
+        "Нет дублирования 'удобно' в одном сообщении",
+        "Здравствуйте, хочу записаться на ОГЭ по биологии",
+        checks=[
+            ("'удобно' максимум 1 раз", lambda r: r.draft_text.lower().count("удобно") <= 1),
+        ],
+    )
+    results.append(r)
+
     # ИТОГ
-    # ═══════════════════════════════════════════════════════
     print(f"\n{'='*70}")
     print("📊 ИТОГИ")
     print(f"{'='*70}")

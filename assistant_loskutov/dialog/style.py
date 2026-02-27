@@ -97,7 +97,12 @@ def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None
     # Check if required question or its key phrase is in the text
     if required_normalized in full_text_normalized:
         return "\n".join(lines).rstrip()
-    
+
+    # If the text already proposes a specific trial time (ending with "?"), the
+    # required question about preferred time is redundant.
+    if "удобно будет провести пробное" in full_text_normalized:
+        return "\n".join(lines).rstrip()
+
     for phrase in key_phrases:
         if phrase in required_normalized and phrase in full_text_normalized:
             return "\n".join(lines).rstrip()

@@ -658,6 +658,50 @@ class DialogOrchestrator:
             guide_rules = [rule.strip() for rule in kb_snapshot.guide if isinstance(rule, str) and rule.strip()]
             guide_block = "\n".join(f"- {rule}" for rule in guide_rules[:40]) if guide_rules else "<нет>"
 
+            # Build prices block from KB (filtered by known subject/exam)
+            _subject_val = updated_meta.get("subject")
+            _exam_val = updated_meta.get("exam_type")
+            _lesson_fmt = updated_meta.get("lesson_format")
+            _subj = _subject_val if isinstance(_subject_val, str) and _subject_val.strip() else None
+            _exam = _exam_val if isinstance(_exam_val, str) and _exam_val.strip() else None
+            _lfmt = _lesson_fmt if isinstance(_lesson_fmt, str) and _lesson_fmt.strip() else None
+
+            prices_lines: list[str] = []
+            for price_row in kb_snapshot.prices:
+                raw_low = price_row.raw_subject.lower()
+                # Filter by exam if known
+                if _exam and _exam.lower() not in raw_low:
+                    continue
+                # Filter by subject if known
+                if _subj:
+                    subj_low = _subj.lower()
+                    if subj_low not in raw_low and raw_low not in subj_low:
+                        # Check aliases (история ↔ обществознание)
+                        if subj_low in {"история", "обществознание"}:
+                            if "истори" not in raw_low and "обществ" not in raw_low:
+                                continue
+                        else:
+                            continue
+                prices_lines.append(f"• {price_row.raw_subject}: {price_row.price_text}")
+            prices_block = "\n".join(prices_lines[:8]) if prices_lines else "<нет данных о ценах>"
+
+            # Build schedule/slots block
+            schedule_lines: list[str] = []
+            for sched_item in kb_snapshot.schedule:
+                if _subj and sched_item.subject:
+                    sched_subj_low = sched_item.subject.lower()
+                    subj_low = _subj.lower()
+                    if subj_low not in sched_subj_low and sched_subj_low not in subj_low:
+                        if subj_low in {"история", "обществознание"}:
+                            if "истори" not in sched_subj_low and "обществ" not in sched_subj_low:
+                                continue
+                        else:
+                            continue
+                parts = [p for p in [sched_item.subject, sched_item.day_of_week, sched_item.time] if p]
+                if parts:
+                    schedule_lines.append(f"• {' — '.join(parts)}")
+            schedule_block = "\n".join(schedule_lines[:10]) if schedule_lines else "<нет>"
+
             context = (
                 "ВАЖНО: Прочитай историю диалога внимательно — клиент мог уже сообщить предмет/экзамен ранее!\n\n"
                 "Состояния FSM:\n"
@@ -670,6 +714,10 @@ class DialogOrchestrator:
                 f"{source or '-'}\n\n"
                 "ИСТОРИЯ ДИАЛОГА (ОБЯЗАТЕЛЬНО учитывать при ответе!):\n"
                 f"{history_block}\n\n"
+                "ЦЕНЫ ИЗ ТАБЛИЦЫ (ТОЛЬКО эти цены РЕАЛЬНЫЕ — НЕ выдумывай другие!):\n"
+                f"{prices_block}\n\n"
+                "РАСПИСАНИЕ / СЛОТЫ ДЛЯ ПРОБНОГО УРОКА (из таблицы):\n"
+                f"{schedule_block}\n\n"
                 "FAQ (используй эти ответы если вопрос клиента подходит):\n"
                 f"{faq_block}\n\n"
                 "РЕГЛАМЕНТ ИЗ ЛИСТА guide (строго соблюдать):\n"
@@ -709,6 +757,16 @@ class DialogOrchestrator:
                 candidate_text = _deduplicate_semantic_blocks(
                     candidate_text, requirement_state=decision.requirement_state
                 )
+                # Post-LLM cleanup: if single-slot proposal is present, strip
+                # any redundant "какое время удобно" paragraph the LLM re-added.
+                if "удобно будет провести пробное" in candidate_text.lower():
+                    _cleaned_blocks: list[str] = []
+                    for _blk in re.split(r"\n\s*\n", candidate_text.strip()):
+                        _blk_low = _blk.strip().lower()
+                        if "какое время" in _blk_low and "удобно" in _blk_low and _blk_low.endswith("?"):
+                            continue  # redundant question
+                        _cleaned_blocks.append(_blk.strip())
+                    candidate_text = "\n\n".join(_cleaned_blocks)
                 candidate_norm = _normalize_for_match(candidate_text)
                 missing_fragments = [
                     fragment for fragment in locked_fragments if _normalize_for_match(fragment) not in candidate_norm

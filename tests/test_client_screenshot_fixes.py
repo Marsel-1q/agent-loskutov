@@ -165,10 +165,8 @@ def test_signup_question_with_exam_subject_invites_trial_without_fallback():
     text = result.draft_text.lower()
     assert "уточню информацию и вернусь" not in text
     assert "записаться можно через бесплатный пробный урок" in text
-    assert "по истории сейчас есть свободные слоты" in text
+    assert "удобно будет провести пробное" in text
     assert "10:30" in text
-    assert "11:10" in text
-    assert "подскажите, пожалуйста, какое время вам удобно для бесплатного пробного урока?" in text
 
 
 def test_individual_price_question_uses_individual_price_row():

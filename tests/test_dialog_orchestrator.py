@@ -353,8 +353,10 @@ def test_orchestrator_keeps_invite_trial_when_hour_only_time_is_ambiguous():
     assert result.meta.get("trial_time") is None
     text = result.draft_text.lower()
     assert "17:00" in text
-    assert "17:30" in text
-    assert text.count("какое время вам удобно") == 1
+    # Now proposes ONE slot, not both
+    assert "удобно будет провести пробное" in text
+    # Single-slot proposal IS the question — no duplicate "какое время"
+    assert text.count("какое время вам удобно") == 0
 
 
 def test_orchestrator_invite_trial_has_single_slots_block_and_single_question():
@@ -377,8 +379,10 @@ def test_orchestrator_invite_trial_has_single_slots_block_and_single_question():
     )
 
     lowered = result.draft_text.lower()
-    assert lowered.count("свободные слоты") == 1
-    assert lowered.count("какое время вам удобно") == 1
+    assert "удобно будет провести пробное" in lowered
+    assert "10:30" in lowered
+    # Single-slot proposal replaces the "какое время" question
+    assert lowered.count("какое время вам удобно") == 0
 
 
 def test_orchestrator_offers_plan_b_when_no_time_fits():

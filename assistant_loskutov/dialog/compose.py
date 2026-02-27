@@ -148,6 +148,40 @@ def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) 
     return " / ".join(slots)
 
 
+def _pick_one_trial_slot(kb: KnowledgeBaseSnapshot, *, subject: str | None) -> str | None:
+    """Pick ONE trial slot for the subject and format as a concrete proposal."""
+    if not kb.schedule:
+        return None
+
+    subject_norm = _normalize_value(subject) if subject else None
+    best_item: ScheduleItem | None = None
+
+    # Try subject-specific first
+    if subject_norm:
+        for item in kb.schedule:
+            if not item.time:
+                continue
+            if item.subject:
+                item_subject = _normalize_value(item.subject)
+                if item_subject == subject_norm or subject_norm in item_subject or item_subject in subject_norm:
+                    best_item = item
+                    break
+
+    # Fallback to first available
+    if not best_item:
+        for item in kb.schedule:
+            if item.time:
+                best_item = item
+                break
+
+    if not best_item or not best_item.time:
+        return None
+
+    time_val = best_item.time.strip().split(",")[0].strip().split("/")[0].strip()
+    day_part = f" в {best_item.day_of_week.strip()}" if best_item.day_of_week else ""
+    return f"Удобно будет провести пробное{day_part} в {time_val} по московскому времени?"
+
+
 def _subject_aliases(subject: str) -> set[str]:
     normalized = _normalize_key(subject)
     if normalized in {"история", "обществознание"}:
@@ -439,6 +473,7 @@ def compose_base_draft(
     price_text = _find_price_text(kb, subject=subject, exam_type=exam_type, lesson_format=lesson_format) or ""
     schedule = _format_schedule(kb, subject=subject) or ""
     trial_slots = _trial_slots_for_subject(kb, subject=subject) or ""
+    trial_slot_proposal = _pick_one_trial_slot(kb, subject=subject) or ""
     vk_url = _pick_vk_url(kb, subject)
 
     context = {
@@ -537,11 +572,8 @@ def compose_base_draft(
                     parts.append(
                         "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
                     )
-                if trial_slots and subject:
-                    subject_prepositional = _subject_for_preposition(subject)
-                    parts.append(f"По {subject_prepositional} сейчас есть свободные слоты: {trial_slots}.")
-                elif trial_slots:
-                    parts.append(f"Сейчас есть свободные слоты для пробного урока: {trial_slots}.")
+                if trial_slot_proposal:
+                    parts.append(trial_slot_proposal)
             elif requirement_state == "ASK_ROLE":
                 trial_time_value = meta.get("trial_time")
                 trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
@@ -593,11 +625,8 @@ def compose_base_draft(
             parts.append(
                 "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
             )
-            if trial_slots and subject:
-                subject_prepositional = _subject_for_preposition(subject)
-                parts.append(f"По {subject_prepositional} сейчас есть свободные слоты: {trial_slots}.")
-        elif trial_slots:
-            parts.append(f"Сейчас есть свободные слоты для пробного урока: {trial_slots}.")
+            if trial_slot_proposal:
+                parts.append(trial_slot_proposal)
     elif requirement_state == "ASK_ROLE" and should_append_funnel_step:
         trial_time_value = meta.get("trial_time")
         trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
@@ -609,11 +638,8 @@ def compose_base_draft(
             parts.append(
                 "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
             )
-            if trial_slots and subject:
-                subject_prepositional = _subject_for_preposition(subject)
-                parts.append(f"По {subject_prepositional} сейчас есть свободные слоты: {trial_slots}.")
-            elif trial_slots:
-                parts.append(f"Сейчас есть свободные слоты для пробного урока: {trial_slots}.")
+            if trial_slot_proposal:
+                parts.append(trial_slot_proposal)
         else:
             role_value = meta.get("role")
             role = role_value.strip().lower() if isinstance(role_value, str) else ""
