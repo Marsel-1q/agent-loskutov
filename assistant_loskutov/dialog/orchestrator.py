@@ -581,6 +581,18 @@ class DialogOrchestrator:
                 llm_error=None,
             )
 
+        # Manager handoff: if VK link was already sent, any further client message
+        # should just flag "needs manager" instead of generating a bot response.
+        if current_state == "DONE" and updated_meta.get("vk_link_sent"):
+            updated_meta["_needs_manager_help"] = True
+            return DraftResult(
+                draft_text="",
+                stored_state="DONE",
+                meta=updated_meta,
+                llm_used=False,
+                llm_error=None,
+            )
+
         has_question = message_has_question(incoming_text)
         decision = decide_fsm(current_state, updated_meta, has_question=has_question)
         healed_decision = decide_fsm(current_state, updated_meta, has_question=has_question)

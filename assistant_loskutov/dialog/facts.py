@@ -14,13 +14,21 @@ _SUBJECT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bматематик(а|у|ой|е|и)?\b", re.IGNORECASE), "математика"),
     (re.compile(r"\bалгебр(а|у|ой|е)\b", re.IGNORECASE), "математика"),
     (re.compile(r"\bгеометр(ия|ию|ией|ии)?\b", re.IGNORECASE), "математика"),
+    (re.compile(r"\bрусск(ий|ого|ому|им|ом|ая|ой)\b", re.IGNORECASE), "русский"),
+    (re.compile(r"\bфизик(а|у|ой|е|и)?\b", re.IGNORECASE), "физика"),
+    (re.compile(r"\bбиологи(я|ю|ей|и)?\b", re.IGNORECASE), "биология"),
+    (re.compile(r"\bхими(я|ю|ей|и)?\b", re.IGNORECASE), "химия"),
+    (re.compile(r"\bинформатик(а|у|ой|е|и)?\b", re.IGNORECASE), "информатика"),
+    (re.compile(r"\bгеографи(я|ю|ей|и)?\b", re.IGNORECASE), "география"),
+    (re.compile(r"\bлитератур(а|у|ой|е|ы)?\b", re.IGNORECASE), "литература"),
+    (re.compile(r"\bанглийск(ий|ого|ому|им|ом|ая|ой)\b", re.IGNORECASE), "английский"),
 ]
 
 _ROLE_PARENT = re.compile(
     r"\b("
     r"мам(а|ой|е|у)?|пап(а|ой|е|у)?|родител(ь|ем|я|ю|е|и|ей)?|отец|отцом|мать|"
     r"сын(ок|а|у|ом|е)?|"
-    r"доч(ь|ка|ке|кой|ку|ери)?|"
+    r"доч(ь|ка|ке|кой|ку|ки|ери)?|"
     r"реб[её]н(ок|ка|ку|ком|ке)|"
     r"дет(и|ей)"
     r")\b",
@@ -60,7 +68,12 @@ _CONFIRM_LATER = re.compile(
 )
 _RE_TIME_HHMM = re.compile(r"\b([01]?\d|2[0-3])\s*[:.\-]\s*([0-5]\d)\b")
 _RE_TIME_COMPACT = re.compile(r"\b([01]\d|2[0-3])([0-5]\d)\b")
-_RE_TIME_HOUR_ONLY = re.compile(r"\b(?:в|на)\s*([01]?\d|2[0-3])\b(?!\s*[:.\-]\s*\d)", re.IGNORECASE)
+_RE_TIME_HOUR_ONLY = re.compile(
+    r"\b(?:в|на)\s*([01]?\d|2[0-3])\b"
+    r"(?!\s*[:.\-]\s*\d)"
+    r"(?!\s*(?:класс|кл\b|лет|год|раз|человек|мест|урок|занят|минут|балл|месяц|недел|дн|час))",
+    re.IGNORECASE,
+)
 _RE_TRIAL_TIME_NOT_SUITABLE = re.compile(
     r"(не\s*подход(ит|ят)\s*(ни\s*одно|ни\s*один)\s*(из\s*предложенн(ых|ого))?\s*(время|слот|окно)?"
     r"|не\s*подход(ит|ят)\s*(время|слот|окно|времена|слоты|окна)"
@@ -83,7 +96,7 @@ _RE_TRIAL_TIME_NOT_SUITABLE = re.compile(
 _RE_PRESENTATION_CONTEXT = re.compile(r"\b(презентац(ия|ию|ии|ией)?|видео|ролик)\b", re.IGNORECASE)
 _RE_CLEAN = re.compile(r"[^a-zа-яё0-9\s]", re.IGNORECASE)
 _RE_INDIVIDUAL = re.compile(
-    r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую|ое))?)\b",
+    r"\b(инд\b|инд\.\b|индивидуал(ьн(ые|ый|ого|ом|ой|ую|ое|о|ая))?)\b",
     re.IGNORECASE,
 )
 _RE_GROUP = re.compile(
@@ -178,10 +191,24 @@ def extract_trial_interest(text: str) -> str | None:
     return None
 
 
+_RE_GROUP_NEGATED = re.compile(
+    r"(не\s+(подходит|устраивает|нравится|хотим|хочу).*групп"
+    r"|групп\w*(?:\s+\w+){0,3}\s+не\s+(подходит|устраивает|нравится)"
+    r"|групп\w*\s+нам\s+не\s+подходит)",
+    re.IGNORECASE,
+)
+
+
 def extract_lesson_format(text: str) -> str | None:
-    if _RE_INDIVIDUAL.search(text):
+    has_individual = bool(_RE_INDIVIDUAL.search(text))
+    has_group = bool(_RE_GROUP.search(text))
+    negated_group = bool(_RE_GROUP_NEGATED.search(text))
+
+    if has_individual:
         return "индивидуальные"
-    if _RE_GROUP.search(text):
+    if negated_group:
+        return "индивидуальные"  # "групповой не подходит" → хочет индивидуальные
+    if has_group:
         return "групповые"
     return None
 
