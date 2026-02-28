@@ -611,7 +611,7 @@ class DialogOrchestrator:
             price_text = select_price_text(kb_snapshot, meta=updated_meta)
             if price_text:
                 locked_fragments.append(price_text)
-        if decision.requirement_state == "INVITE_TRIAL" and decision.response_state != "FAQ_ANSWERING":
+        if decision.requirement_state == "INVITE_TRIAL":
             if offer_presentation_plan_b:
                 locked_fragments.append(PLAN_B_PRESENTATION_TEXT)
             else:

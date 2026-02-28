@@ -616,7 +616,7 @@ def compose_base_draft(
             # leave empty — LLM generates from context,
             # ensure_ends_with_question is safety net
 
-    should_append_funnel_step = response_state != "FAQ_ANSWERING"
+    should_append_funnel_step = response_state != "FAQ_ANSWERING" or requirement_state == "INVITE_TRIAL"
     if requirement_state == "INVITE_TRIAL" and should_append_funnel_step:
         if offer_presentation_plan_b:
             parts.append(PLAN_B_PRESENTATION_TEXT)

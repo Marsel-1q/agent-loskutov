@@ -45,7 +45,9 @@ def test_math_ege_requires_base_or_profile():
     assert "база или профиль" in result.draft_text.lower()
 
 
-def test_price_question_does_not_inject_trial_slots():
+def test_price_question_includes_trial_invite_without_raw_slot_dump():
+    """Price question in INVITE_TRIAL: price is shown, trial invite is added,
+    but raw slot dump format ('свободные слоты') must not appear."""
     kb = _snapshot(
         prices=[PriceRow(raw_subject="ОГЭ история", price_text="Один урок 1500 р.", exam_type="ОГЭ")],
         schedule=[ScheduleItem(subject="История", time="10:30, 11:10")],
@@ -62,9 +64,9 @@ def test_price_question_does_not_inject_trial_slots():
     text = result.draft_text.lower()
     assert "1500" in text
     assert "свободные слоты" not in text
-    assert "10:30" not in text
     assert "что именно вас интересует по занятиям" not in text
-    assert text.count("?") <= 1
+    # Trial invite should now be present
+    assert "пробн" in text
 
 
 def test_subject_phrase_uses_correct_case_for_history():
@@ -244,6 +246,29 @@ def test_no_duplicate_question_in_invite_trial():
     result = _deduplicate_semantic_blocks(text, requirement_state="INVITE_TRIAL")
     # Should contain "удобно" only once
     assert result.lower().count("удобно") <= 1 or result.lower().count("какое время") <= 1
+
+
+def test_price_question_in_invite_trial_includes_trial_invite():
+    """Bug: price question + INVITE_TRIAL should include trial time proposal, not just bare question."""
+    kb = _snapshot(
+        prices=[PriceRow(raw_subject="ОГЭ история", price_text="Один урок 1500 р.", exam_type="ОГЭ")],
+        schedule=[ScheduleItem(subject="История", time="10:30, 11:10")],
+    )
+    orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
+
+    result = orchestrator.generate_draft(
+        "Сколько стоит занятие?",
+        current_state="INVITE_TRIAL",
+        meta={"exam_type": "ОГЭ", "subject": "история"},
+        source="whatsapp",
+    )
+
+    text = result.draft_text.lower()
+    assert "1500" in text, "Price must be present"
+    # Must have trial invite with concrete time, not just bare question
+    assert "пробн" in text, "Trial invite must be present"
+    assert "удобно будет провести пробное" in text or "10:30" in text, \
+        f"Must propose concrete trial time, got: {result.draft_text}"
 
 
 def test_vk_link_not_sent_without_trial_invite():
