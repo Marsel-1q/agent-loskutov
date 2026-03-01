@@ -428,6 +428,7 @@ def test_orchestrator_sends_vk_link_after_presentation_choice():
         meta=meta,
         source="whatsapp",
     )
+    # After Plan B acceptance, skip ASK_ROLE → go to SEND_VK_LINK → DONE
     assert result.stored_state == "ASK_ROLE"
     assert result.meta["presentation_interest"] == "yes"
     assert result.meta.get("vk_link_sent") is not True

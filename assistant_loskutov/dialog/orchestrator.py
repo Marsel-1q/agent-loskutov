@@ -512,6 +512,13 @@ class DialogOrchestrator:
                     updated_meta["presentation_interest"] = "yes"
                 elif _RE_SHORT_NO.match(incoming_text):
                     updated_meta["presentation_interest"] = "no"
+                elif self._llm_service is not None and hasattr(self._llm_service, "classify_plan_b_response"):
+                    llm_answer = self._llm_service.classify_plan_b_response(incoming_text)
+                    logger.info("llm_plan_b_classify answer=%s text=%r", llm_answer, incoming_text[:80])
+                    if llm_answer == "yes":
+                        updated_meta["presentation_interest"] = "yes"
+                    elif llm_answer == "no":
+                        updated_meta["presentation_interest"] = "no"
 
             if (
                 current_facts.get("trial_time_not_suitable") == "yes"
@@ -611,7 +618,7 @@ class DialogOrchestrator:
             price_text = select_price_text(kb_snapshot, meta=updated_meta)
             if price_text:
                 locked_fragments.append(price_text)
-        if decision.requirement_state == "INVITE_TRIAL":
+        if decision.requirement_state == "INVITE_TRIAL" and decision.response_state != "FAQ_ANSWERING":
             if offer_presentation_plan_b:
                 locked_fragments.append(PLAN_B_PRESENTATION_TEXT)
             else:

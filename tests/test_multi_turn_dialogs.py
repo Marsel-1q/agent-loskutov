@@ -114,6 +114,12 @@ class TestTrialTimeFalsePositives:
         ("на 3 раза в неделю", None),
         ("в 2 балла", None),
         ("на 6 месяцев", None),
+        # Ordinal grade suffixes (production bug: «в 10-ом классе» → trial_time=10:00)
+        ("учится в 10-ом классе", None),
+        ("в 10-й класс", None),
+        ("в 10ом классе", None),
+        ("в 11-го класса", None),
+        ("в 10-ом", None),
     ])
     def test_no_false_positive(self, text: str, expected):
         assert extract_trial_time(text) == expected
@@ -384,3 +390,55 @@ class TestMultiTurnDialogs:
         text_low = r2.draft_text.lower()
         has_greeting = "здравствуйте" in text_low or text_low.startswith("привет")
         assert not has_greeting, f"Double greeting detected: {r2.draft_text[:100]}"
+
+    def test_dialog_11_ordinal_grade_not_trial_time(self):
+        """Production bug: «учится в 10-ом классе» must NOT set trial_time=10:00.
+
+        Alexei's message: biology EGE, 10th grade parent → should go to INVITE_TRIAL, not DONE.
+        """
+        orch = _orchestrator()
+        meta: dict = {"subject": "биология"}  # from Avito lead title
+        history: list[tuple[str, str]] = []
+
+        r = _step(orch,
+            "Здравствуйте! Нашему ребёнку нужен репетитор по биологии. "
+            "Подготовка по ЕГЭ,учится в 10-ом классе. Возможно ли с Вами связать по телефону?",
+            state="NEW", meta=meta, history=history)
+        meta.update(r.meta)
+        assert meta.get("trial_time") is None, f"False trial_time: {meta.get('trial_time')}"
+        assert r.stored_state == "INVITE_TRIAL", f"Should be INVITE_TRIAL, got {r.stored_state}"
+        assert r.stored_state != "DONE", f"Must NOT be DONE on first message!"
+
+    def test_dialog_12_plan_b_accept_then_manager_handoff(self):
+        """Production bug: after Plan B accepted + client data → should proceed through funnel."""
+        orch = _orchestrator()
+        meta: dict = {"exam_type": "ЕГЭ", "subject": "обществознание"}
+        history: list[tuple[str, str]] = []
+
+        # Turn 1: client rejects times → Plan B offered
+        meta["trial_invite_sent"] = True
+        r1 = _step(orch, "Мне не подходит ни одно из предложенных времен",
+                   state="INVITE_TRIAL", meta=meta, history=history)
+        meta.update(r1.meta)
+        assert "план Б" in r1.draft_text.lower() or "план б" in r1.draft_text.lower()
+
+        # Turn 2: client accepts Plan B (short "Да" → regex matches)
+        r2 = _step(orch, "Да",
+                   state=r1.stored_state, meta=meta, history=history)
+        meta.update(r2.meta)
+        assert meta.get("presentation_interest") == "yes"
+        assert r2.stored_state == "ASK_ROLE"
+
+        # Turn 3: client provides role → VK link sent → DONE
+        r3 = _step(orch, "Я родитель",
+                   state=r2.stored_state, meta=meta, history=history)
+        meta.update(r3.meta)
+        assert r3.stored_state == "DONE"
+        assert meta.get("vk_link_sent") is True
+
+        # Turn 4: client writes after VK link → manager handoff
+        r4 = _step(orch, "Давайте попробуем. Мой телефон 89040479121 Светлана",
+                   state=r3.stored_state, meta=meta, history=history)
+        meta.update(r4.meta)
+        assert r4.stored_state == "DONE"
+        assert meta.get("_needs_manager_help") is True, "Should flag for manager"

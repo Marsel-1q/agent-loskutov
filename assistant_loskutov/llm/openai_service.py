@@ -305,6 +305,33 @@ class OpenAIService:
             "confidence": confidence,
         }
 
+    def classify_plan_b_response(self, incoming_text: str) -> str:
+        """Classify client response to Plan B (video presentation) offer.
+
+        Returns: "yes", "no", or "unclear".
+        """
+        system_prompt = (
+            "Клиенту предложили посмотреть видео-презентацию курса (план Б). "
+            "Определи, согласился ли клиент.\n"
+            "Ответ строго JSON: {\"answer\": \"yes\" | \"no\" | \"unclear\"}\n"
+            "yes — клиент согласился (давайте, хорошо, попробуем, ок, отправляйте, и т.д.)\n"
+            "no — клиент отказался\n"
+            "unclear — непонятно"
+        )
+        user_prompt = f"Ответ клиента: {incoming_text!r}"
+        headers = {"Authorization": f"Bearer {self._config.api_key}"}
+        try:
+            raw = self._call_chat_completions_json_mode(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                headers=headers,
+            )
+            parsed = self._parse_json_object(raw)
+            answer = parsed.get("answer", "unclear")
+            return answer if answer in {"yes", "no", "unclear"} else "unclear"
+        except LLMError:
+            return "unclear"
+
     def _request(self, path: str, *, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
         try:
             if self._client is None:
