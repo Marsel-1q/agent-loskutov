@@ -27,7 +27,12 @@ from assistant_loskutov.kb.models import KnowledgeBaseSnapshot
 from assistant_loskutov.kb.service import KnowledgeBaseService
 from assistant_loskutov.llm.openai_service import LLMError, OpenAIService
 
-_RE_SHORT_YES = re.compile(r"^\s*(да|ага|угу|ок|okay|хорошо|конечно|давайте)\s*[!?.…]*\s*$", re.IGNORECASE)
+_RE_SHORT_YES = re.compile(
+    r"^\s*(да|ага|угу|ок|okay|хорошо|конечно|давайте)"
+    r"(\s*[,!]?\s*(да|давайте|хорошо|конечно|ладно|пожалуйста))?"
+    r"\s*[!?.…]*\s*$",
+    re.IGNORECASE,
+)
 _RE_SHORT_NO = re.compile(r"^\s*(нет|неа)\s*[!?.…]*\s*$", re.IGNORECASE)
 # Broader regex for context-aware trial acceptance: matches multi-word
 # affirmatives like "Да, конечно", "Хорошо, давайте", "Конечно!" etc.
@@ -548,6 +553,10 @@ class DialogOrchestrator:
                 updated_meta.pop("trial_time_not_suitable", None)
         if updated_meta.get("presentation_interest") == "yes":
             updated_meta["trial_interest"] = "yes"
+            # Client chose Plan B (video presentation), not the trial slot.
+            # Clear stale trial_time so compose doesn't say "Записываю на X"
+            # with the time the client explicitly rejected.
+            updated_meta.pop("trial_time", None)
 
         grade = parse_grade(updated_meta.get("grade"))
         # Discard grade that contradicts explicitly stated exam_type
