@@ -28,6 +28,15 @@ from assistant_loskutov.llm.openai_service import LLMError, OpenAIService
 
 _RE_SHORT_YES = re.compile(r"^\s*(да|ага|угу|ок|okay|хорошо|конечно|давайте)\s*[!?.…]*\s*$", re.IGNORECASE)
 _RE_SHORT_NO = re.compile(r"^\s*(нет|неа)\s*[!?.…]*\s*$", re.IGNORECASE)
+# Broader regex for context-aware trial acceptance: matches multi-word
+# affirmatives like "Да, конечно", "Хорошо, давайте", "Конечно!" etc.
+_RE_CONTEXT_YES = re.compile(
+    r"^\s*"
+    r"(?:да|ага|ок|okay|хорошо|конечно|давайте|подходит|подойд[её]т|годится|можно|ладно|удобно)"
+    r"(?:[,;!.…\s]+(?:да|ага|ок|okay|хорошо|конечно|давайте|подходит|подойд[её]т|годится|можно|ладно|удобно))*"
+    r"\s*[!?.…]*\s*$",
+    re.IGNORECASE,
+)
 _RE_LIKE_TIME_CHOICE = re.compile(r"\b(?:[01]?\d|2[0-3])(?:[:.\-][0-5]\d)?\b|\b(?:в|на)\s*(?:[01]?\d|2[0-3])\b", re.IGNORECASE)
 _RE_SLOT_TIME = re.compile(r"\b([01]?\d|2[0-3])\s*[:.\-]\s*([0-5]\d)\b")
 _FUNNEL_STATES = {"ASK_EXAM_TYPE", "INVITE_TRIAL", "ASK_ROLE", "SEND_VK_LINK", "PAUSE", "DONE"}
@@ -599,6 +608,24 @@ class DialogOrchestrator:
                 llm_used=False,
                 llm_error=None,
             )
+
+        # Context-aware trial acceptance: if we're in INVITE_TRIAL, trial was sent,
+        # and client responds affirmatively (first sentence) without specific time — accept it.
+        if (
+            current_state == "INVITE_TRIAL"
+            and bool(updated_meta.get("trial_invite_sent"))
+            and not updated_meta.get("trial_time")
+            and not current_facts.get("trial_time_not_suitable")
+            and not current_facts.get("pause_intent")
+        ):
+            first_sentence = incoming_text.split(".")[0].strip()
+            if _RE_CONTEXT_YES.match(first_sentence):
+                proposed = _extract_proposed_time_from_history(history or [])
+                if proposed:
+                    updated_meta["trial_time"] = proposed
+                    updated_meta["trial_interest"] = "yes"
+                    current_facts["trial_time"] = proposed
+                    logger.info("context_aware_trial_accepted time=%s", proposed)
 
         has_question = message_has_question(incoming_text)
         decision = decide_fsm(current_state, updated_meta, has_question=has_question)
