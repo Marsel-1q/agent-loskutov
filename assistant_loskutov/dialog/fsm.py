@@ -40,8 +40,9 @@ def _vk_sent(meta: dict[str, Any]) -> bool:
 
 
 def _has_trial_or_presentation_choice(meta: dict[str, Any]) -> bool:
+    trial_invite_sent = bool(meta.get("trial_invite_sent"))
     trial_time = meta.get("trial_time")
-    has_trial_time = isinstance(trial_time, str) and bool(trial_time.strip())
+    has_trial_time = trial_invite_sent and isinstance(trial_time, str) and bool(trial_time.strip())
     has_presentation = meta.get("presentation_interest") == "yes"
     return has_trial_time or has_presentation
 

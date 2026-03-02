@@ -270,7 +270,15 @@ def extract_presentation_interest(text: str) -> str | None:
 
 
 def extract_grade(text: str) -> int | None:
-    matches = _RE_GRADE.findall(text) + _RE_GRADE_CASED.findall(text)
+    # Remove historical grade references:
+    # "с 7 класса", "начиная с 7 класса" (but NOT "до 7 класса")
+    cleaned = re.sub(
+        r"(?:начиная\s+)?с\s+\d+\s*(?:класс(?:а|е|у|ом|ы|ах|ам)?|кл\.?)\b",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    matches = _RE_GRADE.findall(cleaned) + _RE_GRADE_CASED.findall(cleaned)
     if not matches:
         return None
     try:

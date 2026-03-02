@@ -97,7 +97,7 @@ def test_generate_reply_trial_time_question_mark_does_not_trigger_manager_handof
         conversation = Conversation(
             openline_chat_id="chat-fallback-trial-time",
             state="INVITE_TRIAL",
-            meta={"exam_type": "ЕГЭ", "subject": "история"},
+            meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
         )
         db.add(conversation)
         db.flush()
@@ -108,7 +108,7 @@ def test_generate_reply_trial_time_question_mark_does_not_trigger_manager_handof
             incoming_text="Мне в 15:40 удобно?",
             history=[],
             source="whatsapp",
-            meta={"exam_type": "ЕГЭ", "subject": "история"},
+            meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
             kb_service=_StubKB(_empty_snapshot()),
             llm_service=None,
             reply_job=None,

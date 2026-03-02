@@ -208,7 +208,7 @@ class TestFSMStateTransitions:
 
     def test_fast_forward_only_with_real_trial_time(self):
         """FSM should only reach SEND_VK_LINK when trial_time is a real time choice."""
-        meta = {"subject": "физика", "exam_type": "ЕГЭ", "role": "ученик", "trial_time": "15:40"}
+        meta = {"subject": "физика", "exam_type": "ЕГЭ", "role": "ученик", "trial_time": "15:40", "trial_invite_sent": True}
         decision = decide_fsm("NEW", meta, has_question=False)
         assert decision.requirement_state == "SEND_VK_LINK"
 
@@ -361,7 +361,7 @@ class TestMultiTurnDialogs:
     def test_dialog_9_full_funnel_with_pause(self):
         """Client asks to think about it → PAUSE, then comes back."""
         orch = _orchestrator()
-        meta: dict = {"subject": "физика", "exam_type": "ЕГЭ"}
+        meta: dict = {"subject": "физика", "exam_type": "ЕГЭ", "trial_invite_sent": True}
         history: list[tuple[str, str]] = []
 
         r1 = _step(orch, "Я подумаю",

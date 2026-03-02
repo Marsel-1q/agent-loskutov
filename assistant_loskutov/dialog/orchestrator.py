@@ -11,6 +11,7 @@ from assistant_loskutov.dialog.compose import (
     PLAN_B_PRESENTATION_TEXT,
     compose_base_draft,
     select_price_text,
+    select_trial_slot_proposal,
     select_trial_slots,
     select_vk_url,
 )
@@ -397,7 +398,7 @@ class DialogOrchestrator:
         history: Sequence[tuple[str, str]] | None = None,
     ) -> DraftResult:
         updated_meta: dict[str, Any] = dict(meta or {})
-        volatile_fact_keys = {"trial_time_not_suitable", "trial_time_hour_only", "trial_time_needs_clarification"}
+        volatile_fact_keys = {"trial_time_not_suitable", "trial_time_hour_only", "trial_time_needs_clarification", "trial_time"}
 
         # Use client history to recover facts that may have been provided before
         # the current message (for example, when manager replied manually in Bitrix).
@@ -549,6 +550,16 @@ class DialogOrchestrator:
             updated_meta["trial_interest"] = "yes"
 
         grade = parse_grade(updated_meta.get("grade"))
+        # Discard grade that contradicts explicitly stated exam_type
+        # (e.g. client says "ЕГЭ" but mentions "с 7 класса были проблемы")
+        exam_type_str = str(updated_meta.get("exam_type") or "").strip().upper()
+        if grade is not None and exam_type_str:
+            if exam_type_str == "ЕГЭ" and grade < 10:
+                updated_meta.pop("grade", None)
+                grade = None
+            elif exam_type_str == "ОГЭ" and grade < 9:
+                updated_meta.pop("grade", None)
+                grade = None
         if grade is not None and not updated_meta.get("exam_type"):
             if grade == 9:
                 updated_meta["exam_type"] = "ОГЭ"
@@ -696,6 +707,11 @@ class DialogOrchestrator:
         llm_used = False
         llm_error: str | None = None
         required_question = question_for_state(decision.requirement_state, meta=updated_meta)
+        # Bug 1 fix: override generic "какое время удобно" with a concrete slot proposal
+        if decision.requirement_state == "INVITE_TRIAL":
+            slot_proposal = select_trial_slot_proposal(kb_snapshot, meta=updated_meta)
+            if slot_proposal:
+                required_question = slot_proposal
         required_vk_url = select_vk_url(kb_snapshot, meta=updated_meta) if decision.requirement_state == "SEND_VK_LINK" else ""
         rewrite_allowed_by_state = (
             decision.response_state == "FAQ_ANSWERING"

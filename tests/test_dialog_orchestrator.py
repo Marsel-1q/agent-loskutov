@@ -246,7 +246,7 @@ def test_orchestrator_treats_selected_time_as_trial_acceptance_and_moves_forward
     )
     orchestrator = DialogOrchestrator(kb_service=_StubKB(kb))
 
-    meta = {"exam_type": "ЕГЭ", "subject": "история"}
+    meta = {"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True}
     result = orchestrator.generate_draft(
         "11:10",
         current_state="INVITE_TRIAL",
@@ -274,7 +274,7 @@ def test_orchestrator_time_with_question_mark_does_not_fallback_to_uncertain_rep
     result = orchestrator.generate_draft(
         "Мне в 15:40 удобно?",
         current_state="INVITE_TRIAL",
-        meta={"exam_type": "ЕГЭ", "subject": "история"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
         source="whatsapp",
     )
     assert result.stored_state == "ASK_ROLE"
@@ -299,7 +299,7 @@ def test_orchestrator_normalizes_dotted_time_and_moves_to_ask_role():
     result = orchestrator.generate_draft(
         "11.10",
         current_state="INVITE_TRIAL",
-        meta={"exam_type": "ЕГЭ", "subject": "история"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
         source="whatsapp",
     )
 
@@ -322,7 +322,7 @@ def test_orchestrator_resolves_hour_only_time_when_single_slot_matches():
     result = orchestrator.generate_draft(
         "в 17",
         current_state="INVITE_TRIAL",
-        meta={"exam_type": "ЕГЭ", "subject": "история"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
         source="whatsapp",
     )
 
@@ -909,7 +909,7 @@ def test_orchestrator_rejects_funnel_llm_candidate_with_conflicting_step():
     result = orchestrator.generate_draft(
         "Ок",
         current_state="ASK_ROLE",
-        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_time": "11:10"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_time": "11:10", "trial_invite_sent": True},
         source="whatsapp",
     )
 
@@ -1086,7 +1086,7 @@ def test_orchestrator_llm_facts_assist_enforce_applies_valid_candidate():
     result = orchestrator.generate_draft(
         "17",
         current_state="INVITE_TRIAL",
-        meta={"exam_type": "ЕГЭ", "subject": "история"},
+        meta={"exam_type": "ЕГЭ", "subject": "история", "trial_invite_sent": True},
         source="whatsapp",
     )
     assert llm.propose_calls == 1

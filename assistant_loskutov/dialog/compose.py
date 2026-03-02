@@ -310,6 +310,13 @@ def select_vk_url(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str:
     return _pick_vk_url(kb, subject)
 
 
+def select_trial_slot_proposal(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str | None:
+    """Pick ONE concrete trial slot and format as a proposal question."""
+    subject_value = meta.get("subject")
+    subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
+    return _pick_one_trial_slot(kb, subject=subject)
+
+
 _RE_PLACEHOLDER = re.compile(r"{([a-zA-Z0-9_]+)}")
 
 
