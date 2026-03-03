@@ -112,7 +112,9 @@ class OpenAIService:
             "• Если класс известен → НЕ спрашивай «ЕГЭ или ОГЭ?», определи сам.\n"
             "• ЕГЭ математика без уточнения → спроси: «ЕГЭ база или профиль?»\n"
             "• 1-8 класс, НЕ математика → «Извините, пока не беру заказы до 9 класса.»\n"
-            "• 1-8 класс, математика → «Могу подобрать другого специалиста среди коллег-репетиторов. Что думаете?»\n\n"
+            "• 1-8 класс, математика → «Могу подобрать другого специалиста среди коллег-репетиторов. Что думаете?»\n"
+            "• НИКОГДА не отказывай по ОГЭ/ЕГЭ, если клиент не указывал этот экзамен. "
+            "Не упоминай отказ по другому экзамену — отвечай только на то, что спросил клиент.\n\n"
 
             "══════════════════════════════════════════════════════════════════\n"
             "5. ИМЕНА ПРЕПОДАВАТЕЛЕЙ\n"
@@ -333,6 +335,47 @@ class OpenAIService:
             return answer if answer in {"yes", "no", "unclear"} else "unclear"
         except LLMError:
             return "unclear"
+
+    def classify_pause_intent(self, incoming_text: str) -> str:
+        """Verify whether ambiguous words signal real pause intent.
+
+        Called when regex detects words like 'позже', 'потом', 'чуть позже'
+        which can be either a real pause or part of regular speech.
+
+        Returns: "pause" or "not_pause".
+        """
+        system_prompt = (
+            "Клиент общается с репетитором по вопросу подготовки к экзамену.\n"
+            "В сообщении клиента обнаружены слова, которые МОГУТ означать паузу "
+            "(позже, потом, чуть позже, уточню, спрошу и т.д.).\n"
+            "Определи, действительно ли клиент хочет взять паузу/отложить разговор, "
+            "или эти слова используются в другом контексте.\n\n"
+            "Примеры ПАУЗЫ (pause):\n"
+            "• «Напишу вам позже» — клиент откладывает\n"
+            "• «Чуть позже определюсь» — клиент берёт паузу\n"
+            "• «Потом вернусь к этому вопросу» — клиент откладывает\n"
+            "• «Уточню у мужа и напишу» — клиент хочет посоветоваться\n\n"
+            "Примеры НЕ ПАУЗЫ (not_pause):\n"
+            "• «Если чуть позже в 18:30?» — клиент просит другое время\n"
+            "• «А потом как это в сочинение сделать не понимаю» — описывает проблему\n"
+            "• «Позже 16:00 есть время?» — уточняет расписание\n"
+            "• «Уточню: вы готовите к ЕГЭ?» — задаёт вопрос\n\n"
+            "Ответ строго JSON: {\"answer\": \"pause\" | \"not_pause\"}"
+        )
+        user_prompt = f"Сообщение клиента: {incoming_text!r}"
+        headers = {"Authorization": f"Bearer {self._config.api_key}"}
+        try:
+            raw = self._call_chat_completions_json_mode(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                headers=headers,
+            )
+            parsed = self._parse_json_object(raw)
+            answer = parsed.get("answer", "pause")
+            return answer if answer in {"pause", "not_pause"} else "pause"
+        except LLMError:
+            # On LLM failure, assume pause to preserve existing behavior
+            return "pause"
 
     def _request(self, path: str, *, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
         try:

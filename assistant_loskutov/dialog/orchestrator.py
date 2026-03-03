@@ -18,6 +18,7 @@ from assistant_loskutov.dialog.compose import (
 from assistant_loskutov.dialog.facts import (
     extract_facts,
     extract_trial_time,
+    is_ambiguous_pause,
     message_asks_price,
     message_has_question,
 )
@@ -419,6 +420,19 @@ class DialogOrchestrator:
 
         # Facts from the current client message have the highest priority.
         current_facts = extract_facts(incoming_text)
+
+        # LLM-verify ambiguous pause_intent before applying facts
+        if (
+            current_facts.get("pause_intent")
+            and is_ambiguous_pause(incoming_text)
+            and self._llm_service is not None
+            and hasattr(self._llm_service, "classify_pause_intent")
+        ):
+            llm_pause = self._llm_service.classify_pause_intent(incoming_text)
+            logger.info("llm_pause_verify answer=%s text=%r", llm_pause, incoming_text[:80])
+            if llm_pause == "not_pause":
+                current_facts.pop("pause_intent", None)
+
         updated_meta.update(current_facts)
         if "trial_time_not_suitable" not in current_facts:
             updated_meta.pop("trial_time_not_suitable", None)

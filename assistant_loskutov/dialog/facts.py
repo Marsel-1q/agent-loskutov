@@ -52,20 +52,48 @@ _TRIAL_CONTEXT = re.compile(r"\b(пробн(ый|ого|ом)?|пробник|б
 _YES = re.compile(r"\b(да|давайте|хочу|хотим|можно|соглас(ен|на)|запишите)\b", re.IGNORECASE)
 _NO = re.compile(r"\b(нет|не надо|не нужно|не хочу|не интересно|неинтересно)\b", re.IGNORECASE)
 _THINKING = re.compile(r"\b(подума(ю|ем)|позже|потом|пока не знаю)\b", re.IGNORECASE)
-_PAUSE_INTENT = re.compile(
+# ── Definite pause: these words almost always mean a real pause ──
+_PAUSE_DEFINITE = re.compile(
     r"\b("
-    r"подума(ю|ем)|позже|потом|пока не знаю|"
-    r"уточню?|уточним|спрошу?|посоветуюсь|посовещаюсь|"
-    r"не\s*сейчас|чуть\s*позже|перезвон|на\s*связи|"
-    r"напишу\s*позже|дам\s*знать|свяжусь|"
-    r"подожд(ите|и|у|ем)|верн(усь|емся)|отвечу\s*позже"
+    r"подума(ю|ем)|пока не знаю|"
+    r"не\s*сейчас|"
+    r"посоветуюсь|посовещаюсь|"
+    r"подожд(ите|и|у|ем)|"
+    r"дам\s*знать|свяжусь|"
+    r"напишу\s*позже|отвечу\s*позже"
     r")\b",
+    re.IGNORECASE,
+)
+# ── Ambiguous: may mean pause or just regular speech ──
+_PAUSE_AMBIGUOUS = re.compile(
+    r"\b("
+    r"позже|потом|чуть\s*позже|"
+    r"уточню?|уточним|спрошу?|"
+    r"перезвон|на\s*связи|"
+    r"верн(усь|емся)|отпишусь"
+    r")\b",
+    re.IGNORECASE,
+)
+# Combined for backward compat (used in extract_pause_intent)
+_PAUSE_INTENT = re.compile(
+    _PAUSE_DEFINITE.pattern + "|" + _PAUSE_AMBIGUOUS.pattern,
     re.IGNORECASE,
 )
 _CONFIRM_LATER = re.compile(
     r"\b(дам знать|свяжусь|напишу|позвоню|отпишусь|вернусь|отвечу\s*позже)\b",
     re.IGNORECASE,
 )
+
+
+def is_ambiguous_pause(text: str) -> bool:
+    """Return True if pause_intent was triggered by an ambiguous word only.
+
+    If _PAUSE_DEFINITE matches, pause is certain and no LLM check needed.
+    If only _PAUSE_AMBIGUOUS matches, LLM verification is recommended.
+    """
+    if _PAUSE_DEFINITE.search(text):
+        return False
+    return bool(_PAUSE_AMBIGUOUS.search(text))
 _RE_TIME_HHMM = re.compile(r"\b([01]?\d|2[0-3])\s*[:.\-]\s*([0-5]\d)\b")
 _RE_TIME_COMPACT = re.compile(r"\b([01]\d|2[0-3])([0-5]\d)\b")
 _RE_TIME_HOUR_ONLY = re.compile(
