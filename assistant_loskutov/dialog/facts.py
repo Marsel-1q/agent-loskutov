@@ -67,7 +67,7 @@ _PAUSE_DEFINITE = re.compile(
 # ── Ambiguous: may mean pause or just regular speech ──
 _PAUSE_AMBIGUOUS = re.compile(
     r"\b("
-    r"позже|потом|чуть\s*позже|"
+    r"позже|потом|чуть\s*позже|напишу|"
     r"уточню?|уточним|спрошу?|"
     r"перезвон|на\s*связи|"
     r"верн(усь|емся)|отпишусь"

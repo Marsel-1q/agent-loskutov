@@ -47,7 +47,7 @@ _RE_CONTEXT_YES = re.compile(
 _RE_LIKE_TIME_CHOICE = re.compile(r"\b(?:[01]?\d|2[0-3])(?:[:.\-][0-5]\d)?\b|\b(?:в|на)\s*(?:[01]?\d|2[0-3])\b", re.IGNORECASE)
 _RE_SLOT_TIME = re.compile(r"\b([01]?\d|2[0-3])\s*[:.\-]\s*([0-5]\d)\b")
 _FUNNEL_STATES = {"ASK_EXAM_TYPE", "INVITE_TRIAL", "ASK_ROLE", "SEND_VK_LINK", "PAUSE", "DONE"}
-_LLM_REWRITE_FUNNEL_STATES = {"ASK_EXAM_TYPE", "INVITE_TRIAL", "ASK_ROLE", "SEND_VK_LINK"}
+_LLM_REWRITE_FUNNEL_STATES = {"ASK_EXAM_TYPE", "INVITE_TRIAL", "ASK_ROLE", "SEND_VK_LINK", "PAUSE"}
 _RE_FORBIDDEN_BY_STATE: dict[str, list[re.Pattern[str]]] = {
     "ASK_EXAM_TYPE": [
         re.compile(r"\bпробн", re.IGNORECASE),
@@ -556,6 +556,14 @@ class DialogOrchestrator:
                 offer_presentation_plan_b = True
                 updated_meta["trial_plan_b_sent"] = True
 
+            # Client rejected both trial time AND Plan B → automatic pause
+            if (
+                bool(updated_meta.get("trial_plan_b_sent"))
+                and updated_meta.get("presentation_interest") == "no"
+                and not updated_meta.get("pause_intent")
+            ):
+                updated_meta["pause_intent"] = "confirm_later"
+
             trial_time = updated_meta.get("trial_time")
             if (
                 isinstance(trial_time, str)
@@ -679,13 +687,13 @@ class DialogOrchestrator:
             price_text = select_price_text(kb_snapshot, meta=updated_meta)
             if price_text:
                 locked_fragments.append(price_text)
-        if decision.requirement_state == "INVITE_TRIAL" and decision.response_state != "FAQ_ANSWERING":
+        if decision.requirement_state == "INVITE_TRIAL":
             if offer_presentation_plan_b:
                 locked_fragments.append(PLAN_B_PRESENTATION_TEXT)
             else:
-                trial_slots = select_trial_slots(kb_snapshot, meta=updated_meta)
-                if trial_slots:
-                    locked_fragments.append(trial_slots)
+                slot_proposal = select_trial_slot_proposal(kb_snapshot, meta=updated_meta)
+                if slot_proposal:
+                    locked_fragments.append(slot_proposal)
         if decision.requirement_state == "SEND_VK_LINK":
             locked_fragments.append(select_vk_url(kb_snapshot, meta=updated_meta))
 
@@ -984,8 +992,14 @@ class DialogOrchestrator:
 
         final_text = _deduplicate_semantic_blocks(final_text, requirement_state=decision.requirement_state)
         # Strip internal stubs that should never reach the end user
-        for _stub in ("Ответ на вопрос клиента.", "Ответ на сообщение клиента о времени пробного урока."):
+        for _stub in ("Ответ на вопрос клиента.", "Ответ на сообщение клиента о времени пробного урока.", "Ответ клиенту."):
             final_text = final_text.replace(_stub, "").strip()
+        # Post-strip safety net: if text became empty (LLM rejected + stub stripped),
+        # fall back to the deterministic compose_base_draft output.
+        if not final_text.strip():
+            final_text = base_draft
+            for _stub in ("Ответ на вопрос клиента.", "Ответ на сообщение клиента о времени пробного урока.", "Ответ клиенту."):
+                final_text = final_text.replace(_stub, "").strip()
         if needs_manager_help:
             final_text = final_text.strip() or "Уточню информацию и вернусь к Вам)"
         else:

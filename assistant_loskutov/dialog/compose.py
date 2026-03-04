@@ -674,4 +674,9 @@ def compose_base_draft(
         else:  # thinking
             parts.append("Хорошо, подумайте) Напишите, когда определитесь — буду рад(а) помочь!")
 
-    return "\n\n".join(part for part in parts if part.strip())
+    result = "\n\n".join(part for part in parts if part.strip())
+    # Safety net: NEVER return empty draft — ensures LLM is always invoked
+    # and can generate a contextually appropriate response.
+    if not result.strip():
+        result = "Ответ клиенту."
+    return result
