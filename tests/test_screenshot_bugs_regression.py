@@ -158,3 +158,89 @@ class TestBug2TrialTimeProposal:
         assert "15:00" in text_lower or "удобно будет провести" in text_lower, (
             f"Should propose concrete time, got: {result.draft_text!r}"
         )
+
+
+# ────────────────────────────────────────────────────────
+# Bug 3 tests: refusal + contradictory exam question
+# ────────────────────────────────────────────────────────
+
+class TestBug3RefusalNoExamQuestion:
+    """When agent refuses (college/university/etc), it must NOT append 'к какому экзамену готовитесь'."""
+
+    def test_college_inflected_form_triggers_refusal(self):
+        """'я учусь в колледже' → stored_state=DONE, no exam question."""
+        orch = DialogOrchestrator(kb_service=None, llm_service=None, llm_rewrite_funnel_enabled=False)
+        orch._kb_service = type("FakeKB", (), {"get_snapshot": lambda self: _make_kb_with_slots()})()
+
+        result = orch.generate_draft(
+            "я учусь в колледже, нам преподаватель сказал что нужно найти репетитора",
+            current_state="NEW",
+            meta={},
+            source="whatsapp",
+        )
+        assert result.stored_state == "DONE", f"Should refuse with DONE, got {result.stored_state}"
+        lowered = result.draft_text.lower()
+        assert "к какому экзамену" not in lowered, (
+            f"Should NOT ask about exam after refusal, got: {result.draft_text}"
+        )
+        assert "егэ или огэ" not in lowered or "только" in lowered, (
+            f"Should NOT ask exam type question, got: {result.draft_text}"
+        )
+
+    def test_university_inflected_triggers_refusal(self):
+        """'поступаю в университет' → stored_state=DONE."""
+        orch = DialogOrchestrator(kb_service=None, llm_service=None, llm_rewrite_funnel_enabled=False)
+        orch._kb_service = type("FakeKB", (), {"get_snapshot": lambda self: _make_kb_with_slots()})()
+
+        result = orch.generate_draft(
+            "мне нужен репетитор для подготовки к экзаменам в университете",
+            current_state="NEW",
+            meta={},
+            source="whatsapp",
+        )
+        assert result.stored_state == "DONE", f"Should refuse with DONE, got {result.stored_state}"
+
+    def test_ensure_ends_with_question_does_not_append_to_refusal(self):
+        """ensure_ends_with_question must not append question to refusal text."""
+        refusal = "Извините, такие заказы не беру, занимаюсь только подготовкой к ОГЭ и ЕГЭ"
+        result = ensure_ends_with_question(refusal, state="ASK_EXAM_TYPE")
+        assert "к какому экзамену" not in result.lower(), (
+            f"Should NOT append exam question to refusal, got: {result}"
+        )
+        assert result.strip() == refusal.strip()
+
+    def test_ensure_ends_with_question_still_appends_normally(self):
+        """Normal (non-refusal) text should still get the question appended."""
+        normal = "Спасибо за уточнение! Я готовлю к экзаменам ЕГЭ и ОГЭ по истории и обществознанию."
+        result = ensure_ends_with_question(normal, state="ASK_EXAM_TYPE")
+        assert "к какому экзамену" in result.lower() or "егэ или огэ" in result.lower(), (
+            f"Normal text should still get exam question, got: {result}"
+        )
+
+    def test_diploma_inflected_triggers_refusal(self):
+        """'пишу дипломную работу' → stored_state=DONE."""
+        orch = DialogOrchestrator(kb_service=None, llm_service=None, llm_rewrite_funnel_enabled=False)
+        orch._kb_service = type("FakeKB", (), {"get_snapshot": lambda self: _make_kb_with_slots()})()
+
+        result = orch.generate_draft(
+            "нужна помощь с написанием дипломной работы по истории",
+            current_state="NEW",
+            meta={},
+            source="whatsapp",
+        )
+        assert result.stored_state == "DONE", f"Should refuse with DONE, got {result.stored_state}"
+
+    def test_college_with_explicit_ege_does_not_refuse(self):
+        """'Заканчиваю колледж' + 'ЕГЭ' → should NOT refuse (exam_type is set)."""
+        orch = DialogOrchestrator(kb_service=None, llm_service=None, llm_rewrite_funnel_enabled=False)
+        orch._kb_service = type("FakeKB", (), {"get_snapshot": lambda self: _make_kb_with_slots()})()
+
+        result = orch.generate_draft(
+            "Заканчиваю колледж, хочу готовиться к ЕГЭ по истории",
+            current_state="NEW",
+            meta={},
+            source="whatsapp",
+        )
+        assert result.stored_state != "DONE", (
+            f"With explicit ЕГЭ, should NOT refuse, got {result.stored_state}"
+        )

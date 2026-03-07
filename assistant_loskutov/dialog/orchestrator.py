@@ -623,7 +623,7 @@ class DialogOrchestrator:
 
         # Explicitly non-exam requests (not OGE/EGE): refuse and ask to align to exam prep.
         if not updated_meta.get("exam_type") and re.search(
-            r"\b(впр|олимпиад|вуз|университет|колледж|сессия|курсов(ая|ой)|диплом)\b",
+            r"\b(впр|олимпиад\w*|вуз\w*|университет\w*|колледж\w*|сесси\w*|курсов(ая|ой)|диплом\w*)\b",
             incoming_text.lower(),
         ):
             forced = "Здравствуйте! Извините, такие заказы не беру, занимаюсь только подготовкой к ОГЭ и ЕГЭ"

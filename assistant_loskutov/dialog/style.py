@@ -46,12 +46,32 @@ def question_for_state(state: str, *, meta: dict | None = None) -> str:
     return "Подскажите, чем могу помочь?"
 
 
+# Markers that indicate the text is a polite refusal — never append funnel questions
+_REFUSAL_MARKERS = [
+    "не беру",
+    "такие заказы не беру",
+    "не веду",
+    "только подготовк",
+    "только к огэ и егэ",
+    "только к егэ и огэ",
+    "занимаюсь только подготовкой",
+    "не берем",
+    "не занимаюсь",
+    "не готовлю",
+]
+
+
 def ensure_ends_with_question(text: str, *, state: str, meta: dict | None = None) -> str:
     required_question = question_for_state(state, meta=meta)
 
     lines = [line.rstrip() for line in text.splitlines()]
     while lines and not lines[-1].strip():
         lines.pop()
+
+    # Refusal detection: if the text is a polite refusal, don't append funnel questions
+    text_lower = text.lower()
+    if any(marker in text_lower for marker in _REFUSAL_MARKERS):
+        return "\n".join(lines).rstrip()
 
     if state == "ASK_EXAM_TYPE":
         # Remove stray questions from other funnel stages if they leaked into text.
