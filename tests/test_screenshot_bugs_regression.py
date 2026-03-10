@@ -244,3 +244,107 @@ class TestBug3RefusalNoExamQuestion:
         assert result.stored_state != "DONE", (
             f"With explicit ЕГЭ, should NOT refuse, got {result.stored_state}"
         )
+
+
+# ────────────────────────────────────────────────────────
+# Slot rotation: slot 1 → slot 2 → Plan B
+# ────────────────────────────────────────────────────────
+
+from assistant_loskutov.dialog.compose import _pick_one_trial_slot, select_trial_slot_proposal
+
+
+def _make_kb_two_slots():
+    """KB with 2 slots for история and 1 for физика."""
+    return KnowledgeBaseSnapshot(
+        tariffs=[], prices=[], faq=[], templates={}, links={},
+        vk_links={"история": "https://vk.com/hist"},
+        schedule=[
+            ScheduleItem(subject="история", day_of_week="четверг", time="15:00"),
+            ScheduleItem(subject="история", day_of_week="суббота", time="11:00"),
+            ScheduleItem(subject="физика", day_of_week="пятница", time="16:30"),
+        ],
+        guide=[],
+    )
+
+
+class TestSlotRotation:
+    """Slot 1 → Slot 2 → Plan B logic."""
+
+    def test_pick_first_slot(self):
+        kb = _make_kb_two_slots()
+        result = _pick_one_trial_slot(kb, subject="история", skip_n=0)
+        assert result is not None
+        assert "15:00" in result
+
+    def test_pick_second_slot(self):
+        kb = _make_kb_two_slots()
+        result = _pick_one_trial_slot(kb, subject="история", skip_n=1)
+        assert result is not None
+        assert "11:00" in result
+
+    def test_no_third_slot(self):
+        kb = _make_kb_two_slots()
+        result = _pick_one_trial_slot(kb, subject="история", skip_n=2)
+        assert result is None
+
+    def test_no_cross_subject_during_rotation(self):
+        """skip_n=1 for subject with only 1 slot must return None, not a different subject."""
+        kb = _make_kb_two_slots()
+        result = _pick_one_trial_slot(kb, subject="физика", skip_n=1)
+        assert result is None, "Should not fall back to другой предмет during rotation"
+
+    def test_select_proposal_reads_skip_from_meta(self):
+        kb = _make_kb_two_slots()
+        meta = {"subject": "история", "trial_slots_proposed_count": 1}
+        result = select_trial_slot_proposal(kb, meta=meta)
+        assert result is not None
+        assert "11:00" in result, f"Expected second slot (11:00), got: {result}"
+
+    def test_e2e_two_slots_reject_first_get_second(self):
+        """With 2 slots: reject 1st → agent proposes 2nd, not Plan B."""
+        class _StubKB:
+            def get_snapshot(self):
+                return _make_kb_two_slots()
+
+        orch = DialogOrchestrator(kb_service=_StubKB(), llm_service=None, llm_rewrite_funnel_enabled=False)
+        meta = {"exam_type": "ОГЭ", "subject": "история", "trial_invite_sent": True, "trial_slots_proposed_count": 1}
+        history = []
+
+        r = orch.generate_draft(
+            "Мне не подходит это время",
+            current_state="INVITE_TRIAL", meta=meta, source="avito", history=history,
+        )
+        # Should offer second slot, NOT Plan B
+        assert "план б" not in r.draft_text.lower(), f"Should not be Plan B yet: {r.draft_text[:100]}"
+        assert r.stored_state == "INVITE_TRIAL"
+        assert r.meta.get("trial_slots_proposed_count") == 2
+
+    def test_e2e_one_slot_reject_plan_b(self):
+        """With 1 slot per subject: reject → Plan B immediately."""
+        kb = KnowledgeBaseSnapshot(
+            tariffs=[], prices=[], faq=[], templates={}, links={},
+            vk_links={"физика": "https://vk.com/phys"},
+            schedule=[
+                ScheduleItem(subject="физика", day_of_week="пятница", time="16:30"),
+            ],
+            guide=[],
+        )
+
+        class _StubKB:
+            def get_snapshot(self):
+                return kb
+
+        orch = DialogOrchestrator(kb_service=_StubKB(), llm_service=None, llm_rewrite_funnel_enabled=False)
+        meta = {"exam_type": "ЕГЭ", "subject": "физика", "trial_invite_sent": True, "trial_slots_proposed_count": 1}
+        history = []
+
+        r = orch.generate_draft(
+            "Мне не подходит ни одно из предложенных времен",
+            current_state="INVITE_TRIAL", meta=meta, source="avito", history=history,
+        )
+        # With only 1 slot → Plan B
+        lowered = r.draft_text.lower()
+        assert "план б" in lowered or "видео" in lowered or "презентац" in lowered, (
+            f"With 1 slot, should get Plan B, got: {r.draft_text[:100]}"
+        )
+

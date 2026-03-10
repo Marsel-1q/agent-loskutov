@@ -8,6 +8,7 @@ from typing import Any
 
 from assistant_loskutov.core.settings import get_settings
 from assistant_loskutov.dialog.compose import (
+    PLAN_B_NO_SLOTS_TEXT,
     PLAN_B_PRESENTATION_TEXT,
     compose_base_draft,
     select_price_text,
@@ -62,6 +63,8 @@ _RE_FORBIDDEN_BY_STATE: dict[str, list[re.Pattern[str]]] = {
         re.compile(r"\bпо какому предмету\b", re.IGNORECASE),
         re.compile(r"\bкак вы подписаны в вк\b", re.IGNORECASE),
         re.compile(r"\bфамилию и имя ребенка\b", re.IGNORECASE),
+        re.compile(r"\bплан\s*б\b", re.IGNORECASE),
+        re.compile(r"\bвидео с презентац", re.IGNORECASE),
     ],
     "ASK_ROLE": [
         re.compile(r"\bк какому экзамену готовитесь\b", re.IGNORECASE),
@@ -110,9 +113,22 @@ def _extract_urls(value: str) -> set[str]:
     return urls
 
 
-def _candidate_forbidden_for_state(candidate_text: str, *, requirement_state: str) -> bool:
+def _candidate_forbidden_for_state(
+    candidate_text: str,
+    *,
+    requirement_state: str,
+    offer_presentation_plan_b: bool = False,
+) -> bool:
     patterns = _RE_FORBIDDEN_BY_STATE.get(requirement_state, [])
-    return any(pattern.search(candidate_text) for pattern in patterns)
+    # When Plan B is being offered, skip the patterns that match Plan B text itself.
+    # Otherwise the validation rejects the very text it should send.
+    _PLAN_B_PATTERN_SOURCES = {r"\bплан\s*б\b", r"\bвидео с презентац"}
+    for pattern in patterns:
+        if offer_presentation_plan_b and pattern.pattern in _PLAN_B_PATTERN_SOURCES:
+            continue
+        if pattern.search(candidate_text):
+            return True
+    return False
 
 
 def _candidate_missing_state_requirement(
@@ -260,6 +276,51 @@ def _resolve_trial_time_candidate(
     if normalized_trial_time in slot_times:
         return normalized_trial_time
     return None
+
+
+def _validate_times_in_draft(
+    draft_text: str,
+    *,
+    slot_times: list[str],
+    requirement_state: str,
+) -> tuple[str, bool]:
+    """Validate all HH:MM times in draft against known KB slot_times.
+
+    Returns (possibly_fixed_text, is_valid).
+    - If all times in draft are in slot_times → (draft_text, True)
+    - If invalid time found and we can replace → (fixed_text, True)
+    - If invalid time found and no valid slots → (draft_text, False)
+
+    Only validates in INVITE_TRIAL state (trial slot proposals).
+    """
+    if requirement_state != "INVITE_TRIAL" or not slot_times:
+        return draft_text, True
+
+    found_times: list[re.Match[str]] = list(_RE_SLOT_TIME.finditer(draft_text))
+    if not found_times:
+        return draft_text, True
+
+    result = draft_text
+    any_invalid = False
+    for match in reversed(found_times):  # reverse to preserve indices
+        hour, minute = int(match.group(1)), int(match.group(2))
+        normalized = _normalize_hhmm(hour, minute)
+        if normalized not in slot_times:
+            any_invalid = True
+            logger.info(
+                "post_llm_time_validation_invalid time=%s valid_slots=%s",
+                normalized,
+                slot_times,
+            )
+            # Replace with the first valid slot time
+            replacement = slot_times[0]
+            # Reconstruct the time string in the same format
+            result = result[: match.start()] + replacement + result[match.end() :]
+
+    if any_invalid:
+        logger.info("post_llm_time_validation_fixed draft_times_corrected")
+
+    return result, True
 
 
 def _extract_proposed_time_from_history(
@@ -553,8 +614,22 @@ class DialogOrchestrator:
                 current_facts.get("trial_time_not_suitable") == "yes"
                 and updated_meta.get("presentation_interest") != "yes"
             ):
-                offer_presentation_plan_b = True
-                updated_meta["trial_plan_b_sent"] = True
+                # Try to offer the next available slot before falling back to Plan B
+                slots_proposed = int(updated_meta.get("trial_slots_proposed_count", 1))
+                next_slot = select_trial_slot_proposal(
+                    kb_snapshot, meta={**updated_meta, "trial_slots_proposed_count": slots_proposed}
+                )
+                if next_slot:
+                    # Another slot available — offer it instead of Plan B
+                    updated_meta["trial_slots_proposed_count"] = slots_proposed + 1
+                    updated_meta.pop("trial_time_not_suitable", None)
+                    updated_meta.pop("trial_time", None)
+                    current_facts.pop("trial_time_not_suitable", None)
+                    logger.info("trial_slot_rotation proposed_count=%d next_slot=%s", slots_proposed + 1, next_slot[:40])
+                else:
+                    # No more slots — Plan B
+                    offer_presentation_plan_b = True
+                    updated_meta["trial_plan_b_sent"] = True
 
             # Client rejected both trial time AND Plan B → automatic pause
             if (
@@ -708,6 +783,15 @@ class DialogOrchestrator:
             use_templates=False,
             offer_presentation_plan_b=offer_presentation_plan_b,
         )
+        # compose_base_draft may internally trigger Plan B (no-slots path).
+        # Sync the flag so LLM rewrite + forbidden-phrase check handle it correctly.
+        if updated_meta.get("trial_plan_b_sent") and not offer_presentation_plan_b:
+            offer_presentation_plan_b = True
+            # Update locked_fragments: replace old slot_proposal with a key phrase
+            # that must be preserved. We use a short phrase so the LLM can rewrite
+            # the full Plan B text naturally while keeping the core meaning.
+            locked_fragments = [f for f in locked_fragments if not f.startswith("Удобно будет")]
+            locked_fragments.append("видео с презентацией курса")
         # When client responds to a sent trial invite (e.g. "да, удобно"),
         # compose_base_draft may return empty because the invite text is not repeated.
         # Provide a minimal stub so LLM rewrite is not blocked by base_empty check.
@@ -818,11 +902,9 @@ class DialogOrchestrator:
                     sched_subj_low = sched_item.subject.lower()
                     subj_low = _subj.lower()
                     if subj_low not in sched_subj_low and sched_subj_low not in subj_low:
-                        if subj_low in {"история", "обществознание"}:
-                            if "истори" not in sched_subj_low and "обществ" not in sched_subj_low:
-                                continue
-                        else:
-                            continue
+                        continue
+                elif _subj and not sched_item.subject:
+                    continue
                 parts = [p for p in [sched_item.subject, sched_item.day_of_week, sched_item.time] if p]
                 if parts:
                     schedule_lines.append(f"• {' — '.join(parts)}")
@@ -871,11 +953,80 @@ class DialogOrchestrator:
                 # LLM-based trial time classification
                 if current_state == "INVITE_TRIAL" and llm_trial_time_response:
                     if llm_trial_time_response == "not_accepted":
-                        logger.info("llm_trial_time_not_accepted — triggering Plan B")
+                        logger.info("llm_trial_time_not_accepted — checking for next slot")
                         updated_meta["trial_time_not_suitable"] = "yes"
-                        if not offer_presentation_plan_b:
+                        # Check if client indicates GLOBAL unavailability (e.g. "busy all week")
+                        # In that case, skip slot rotation and go straight to Plan B.
+                        _is_global_unavailable = False
+                        if (
+                            not offer_presentation_plan_b
+                            and self._llm_service is not None
+                            and hasattr(self._llm_service, "classify_global_unavailability")
+                        ):
+                            _history_lines_for_global: list[str] = []
+                            for direction, text in list(history or [])[-6:]:
+                                if direction == "in":
+                                    _label = "Клиент"
+                                elif direction == "out_draft":
+                                    _label = "Ассистент"
+                                else:
+                                    _label = "Менеджер"
+                                _history_lines_for_global.append(f"{_label}: {text}")
+                            try:
+                                _global_answer = self._llm_service.classify_global_unavailability(
+                                    incoming_text, history=_history_lines_for_global
+                                )
+                                logger.info("classify_global_unavailability answer=%s text=%r", _global_answer, incoming_text[:80])
+                                if _global_answer == "global_unavailable":
+                                    _is_global_unavailable = True
+                            except Exception:
+                                logger.info("classify_global_unavailability failed, falling back to slot rotation")
+
+                        if _is_global_unavailable:
+                            # Global unavailability → immediate Plan B
                             offer_presentation_plan_b = True
                             updated_meta["trial_plan_b_sent"] = True
+                            logger.info("global_unavailability_detected → immediate Plan B")
+                            # Regenerate base_draft with Plan B text
+                            base_draft = compose_base_draft(
+                                incoming_text,
+                                source=source,
+                                current_state=current_state,
+                                response_state=decision.response_state,
+                                requirement_state=decision.requirement_state,
+                                meta=updated_meta,
+                                kb=kb_snapshot,
+                                use_templates=False,
+                                offer_presentation_plan_b=True,
+                            )
+                            candidate_text = base_draft
+                        elif not offer_presentation_plan_b:
+                            slots_proposed = int(updated_meta.get("trial_slots_proposed_count", 1))
+                            next_slot = select_trial_slot_proposal(
+                                kb_snapshot, meta={**updated_meta, "trial_slots_proposed_count": slots_proposed}
+                            )
+                            if next_slot:
+                                updated_meta["trial_slots_proposed_count"] = slots_proposed + 1
+                                updated_meta.pop("trial_time_not_suitable", None)
+                                updated_meta.pop("trial_time", None)
+                                logger.info("llm_trial_slot_rotation proposed_count=%d", slots_proposed + 1)
+                            else:
+                                offer_presentation_plan_b = True
+                                updated_meta["trial_plan_b_sent"] = True
+                                logger.info("slot_rotation_exhausted → Plan B")
+                                # Regenerate base_draft with Plan B text
+                                base_draft = compose_base_draft(
+                                    incoming_text,
+                                    source=source,
+                                    current_state=current_state,
+                                    response_state=decision.response_state,
+                                    requirement_state=decision.requirement_state,
+                                    meta=updated_meta,
+                                    kb=kb_snapshot,
+                                    use_templates=False,
+                                    offer_presentation_plan_b=True,
+                                )
+                                candidate_text = base_draft
                     elif llm_trial_time_response == "accepted":
                         logger.info("llm_trial_time_accepted")
                         # Extract the actual time: first try client's message, then history
@@ -915,6 +1066,12 @@ class DialogOrchestrator:
                             continue  # redundant question
                         _cleaned_blocks.append(_blk.strip())
                     candidate_text = "\n\n".join(_cleaned_blocks)
+                # Post-LLM time validation: ensure all HH:MM in draft are real KB slots
+                candidate_text, _times_valid = _validate_times_in_draft(
+                    candidate_text,
+                    slot_times=slot_times,
+                    requirement_state=decision.requirement_state,
+                )
                 candidate_norm = _normalize_for_match(candidate_text)
                 missing_fragments = [
                     fragment for fragment in locked_fragments if _normalize_for_match(fragment) not in candidate_norm
@@ -938,7 +1095,11 @@ class DialogOrchestrator:
                     final_text = base_draft
                     llm_used = False
                     llm_error = "LLM added unknown URL; used base draft"
-                elif _candidate_forbidden_for_state(candidate_text, requirement_state=decision.requirement_state):
+                elif _candidate_forbidden_for_state(
+                    candidate_text,
+                    requirement_state=decision.requirement_state,
+                    offer_presentation_plan_b=offer_presentation_plan_b,
+                ):
                     logger.info(
                         "llm_candidate_rejected_forbidden_phrase requirement_state=%s",
                         decision.requirement_state,
@@ -1008,6 +1169,8 @@ class DialogOrchestrator:
             final_text = f"Здравствуйте!\n\n{final_text}".strip()
         if decision.requirement_state == "INVITE_TRIAL" and not trial_invite_sent_before:
             updated_meta["trial_invite_sent"] = True
+            if not updated_meta.get("trial_slots_proposed_count"):
+                updated_meta["trial_slots_proposed_count"] = 1
         if needs_manager_help:
             updated_meta["_needs_manager_help"] = True
         else:

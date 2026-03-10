@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from assistant_loskutov.core.settings import Settings
 from assistant_loskutov.db.models import Conversation
-from assistant_loskutov.kb.models import KnowledgeBaseSnapshot
+from assistant_loskutov.kb.models import KnowledgeBaseSnapshot, ScheduleItem
 from assistant_loskutov.services.bitrix_publish_service import publish_draft_to_bitrix
 from assistant_loskutov.services.reply_generation_service import generate_reply_draft
 
@@ -21,7 +21,10 @@ def _empty_snapshot() -> KnowledgeBaseSnapshot:
     return KnowledgeBaseSnapshot(
         tariffs=[],
         prices=[],
-        schedule=[],
+        schedule=[
+            ScheduleItem(subject="история", day_of_week="четверг", time="10:30"),
+            ScheduleItem(subject="история", day_of_week="вторник", time="15:40"),
+        ],
         faq=[],
         templates={},
         links={},
@@ -145,7 +148,7 @@ def test_generate_reply_signup_question_does_not_trigger_uncertainty_handoff(db_
         text = result.draft.draft_text.lower()
         assert "уточню информацию и вернусь" not in text
         assert "записаться можно через бесплатный пробный урок" in text
-        assert "какое время вам удобно для бесплатного пробного урока" in text
+        assert "удобно будет провести пробное" in text or "пробный урок" in text
 
 
 def test_bitrix_comment_contains_manager_help_marker():

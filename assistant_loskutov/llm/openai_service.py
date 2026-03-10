@@ -386,6 +386,58 @@ class OpenAIService:
             # On LLM failure, assume pause to preserve existing behavior
             return "pause"
 
+    def classify_global_unavailability(self, incoming_text: str, *, history: list[str] | None = None) -> str:
+        """Classify whether client indicates global unavailability or specific slot rejection.
+
+        Called when client rejects a proposed trial time to determine if they
+        mean ALL proposed slots won't work (e.g., 'busy all week') vs just
+        this specific one.
+
+        Returns: 'global_unavailable', 'specific_slot', or 'unclear'.
+        """
+        system_prompt = (
+            "Клиент общается с репетитором. Ему предложили время для пробного урока, "
+            "и он ответил отказом или сообщил о неудобстве.\n\n"
+            "Определи, клиент отказывается от КОНКРЕТНОГО предложенного слота, "
+            "или говорит о ГЛОБАЛЬНОЙ недоступности (не может вообще в ближайшее время).\n\n"
+            "Примеры ГЛОБАЛЬНОЙ недоступности (global_unavailable):\n"
+            "• «Всю неделю занят» — не может ни в один день\n"
+            "• «На этой неделе никак» — вся неделя не подходит\n"
+            "• «В ближайшее время не получится» — недоступен в целом\n"
+            "• «Сейчас вообще нет времени» — глобальный отказ\n"
+            "• «Эту неделю не могу, много дел» — вся неделя занята\n"
+            "• «У ребёнка каникулы, уехали» — временно недоступен\n"
+            "• «Мы сейчас в отъезде» — глобально недоступен\n"
+            "• «До конца месяца не получится» — долгий период\n"
+            "• «Пока не могу, болею» — временная недоступность\n\n"
+            "Примеры КОНКРЕТНОГО отказа (specific_slot):\n"
+            "• «В 10:30 не могу» — конкретное время\n"
+            "• «Во вторник не получится» — конкретный день (другие могут подойти)\n"
+            "• «Нет, не подходит это время» — конкретный слот\n"
+            "• «А пораньше можно?» — просит другой слот\n"
+            "• «Можно попозже?» — хочет альтернативу\n"
+            "• «У ребёнка в это время школа» — конкретное время не подходит\n"
+            "• «Могу только после 18:00» — ограничение, но не глобальный отказ\n\n"
+            "Ответ строго JSON: {\"answer\": \"global_unavailable\" | \"specific_slot\" | \"unclear\"}"
+        )
+        history_block = "\n".join(history[-5:]) if history else "<нет>"
+        user_prompt = (
+            f"История (последние сообщения):\n{history_block}\n\n"
+            f"Ответ клиента: {incoming_text!r}"
+        )
+        headers = {"Authorization": f"Bearer {self._config.api_key}"}
+        try:
+            raw = self._call_chat_completions_json_mode(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                headers=headers,
+            )
+            parsed = self._parse_json_object(raw)
+            answer = parsed.get("answer", "unclear")
+            return answer if answer in {"global_unavailable", "specific_slot", "unclear"} else "unclear"
+        except LLMError:
+            return "unclear"
+
     def _request(self, path: str, *, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
         try:
             if self._client is None:

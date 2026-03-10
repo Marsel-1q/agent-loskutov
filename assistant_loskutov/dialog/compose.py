@@ -22,6 +22,12 @@ PLAN_B_PRESENTATION_TEXT = (
     "Так вы сэкономите время и поймете, как проходят занятия. Что думаете?"
 )
 
+PLAN_B_NO_SLOTS_TEXT = (
+    "Запись начинается с пробного урока, но на ближайшие дни свободных мест нет. "
+    "Могу отправить видео с презентацией курса — это то, что я рассказываю "
+    "в конце пробного урока. Так Вы сэкономите время и поймете, как проходят занятия. Что думаете?"
+)
+
 
 def _normalize_value(value: str) -> str:
     return value.strip().lower()
@@ -148,15 +154,19 @@ def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) 
     return " / ".join(slots)
 
 
-def _pick_one_trial_slot(kb: KnowledgeBaseSnapshot, *, subject: str | None) -> str | None:
-    """Pick ONE trial slot for the subject and format as a concrete proposal."""
+def _pick_one_trial_slot(kb: KnowledgeBaseSnapshot, *, subject: str | None, skip_n: int = 0) -> str | None:
+    """Pick ONE trial slot for the subject and format as a concrete proposal.
+
+    Args:
+        skip_n: number of matching slots to skip (0 = first, 1 = second, etc.)
+    """
     if not kb.schedule:
         return None
 
     subject_norm = _normalize_value(subject) if subject else None
-    best_item: ScheduleItem | None = None
+    matches: list[ScheduleItem] = []
 
-    # Try subject-specific first
+    # Collect all subject-specific matches
     if subject_norm:
         for item in kb.schedule:
             if not item.time:
@@ -164,17 +174,30 @@ def _pick_one_trial_slot(kb: KnowledgeBaseSnapshot, *, subject: str | None) -> s
             if item.subject:
                 item_subject = _normalize_value(item.subject)
                 if item_subject == subject_norm or subject_norm in item_subject or item_subject in subject_norm:
-                    best_item = item
-                    break
+                    matches.append(item)
 
-    # Fallback to first available
-    if not best_item:
-        for item in kb.schedule:
-            if item.time:
-                best_item = item
-                break
+    # Fallback to all available slots ONLY when the subject is completely
+    # unknown in the schedule.  If the subject IS present but has no time
+    # (e.g. "История" row exists with empty time column), that means there
+    # are intentionally no slots → return None, don't cross-pollinate.
+    if not matches and skip_n == 0:
+        subject_exists_without_time = subject_norm and any(
+            item.subject
+            and (
+                _normalize_value(item.subject) == subject_norm
+                or subject_norm in _normalize_value(item.subject)
+                or _normalize_value(item.subject) in subject_norm
+            )
+            for item in kb.schedule
+        )
+        if not subject_exists_without_time:
+            matches = [item for item in kb.schedule if item.time]
 
-    if not best_item or not best_item.time:
+    if not matches or skip_n >= len(matches):
+        return None
+
+    best_item = matches[skip_n]
+    if not best_item.time:
         return None
 
     time_val = best_item.time.strip().split(",")[0].strip().split("/")[0].strip()
@@ -314,7 +337,8 @@ def select_trial_slot_proposal(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any
     """Pick ONE concrete trial slot and format as a proposal question."""
     subject_value = meta.get("subject")
     subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
-    return _pick_one_trial_slot(kb, subject=subject)
+    skip_n = int(meta.get("trial_slots_proposed_count", 0))
+    return _pick_one_trial_slot(kb, subject=subject, skip_n=skip_n)
 
 
 _RE_PLACEHOLDER = re.compile(r"{([a-zA-Z0-9_]+)}")
@@ -480,7 +504,8 @@ def compose_base_draft(
     price_text = _find_price_text(kb, subject=subject, exam_type=exam_type, lesson_format=lesson_format) or ""
     schedule = _format_schedule(kb, subject=subject) or ""
     trial_slots = _trial_slots_for_subject(kb, subject=subject) or ""
-    trial_slot_proposal = _pick_one_trial_slot(kb, subject=subject) or ""
+    skip_n = int(meta.get("trial_slots_proposed_count", 0))
+    trial_slot_proposal = _pick_one_trial_slot(kb, subject=subject, skip_n=skip_n) or ""
     vk_url = _pick_vk_url(kb, subject)
 
     context = {
@@ -628,11 +653,18 @@ def compose_base_draft(
         if offer_presentation_plan_b:
             parts.append(PLAN_B_PRESENTATION_TEXT)
         elif not trial_invite_sent:
-            parts.append(
-                "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
-            )
             if trial_slot_proposal:
+                parts.append(
+                    "Предлагаю посетить бесплатный пробный урок, на котором расскажу, как проходят занятия."
+                )
                 parts.append(trial_slot_proposal)
+            else:
+                # No slots at all for this subject → immediate Plan B
+                parts.append(PLAN_B_NO_SLOTS_TEXT)
+                meta["trial_plan_b_sent"] = True
+        elif trial_slot_proposal and int(meta.get("trial_slots_proposed_count", 0)) > 0:
+            # Slot rotation: trial already sent but we have a new slot to propose
+            parts.append(trial_slot_proposal)
     elif requirement_state == "ASK_ROLE" and should_append_funnel_step:
         trial_time_value = meta.get("trial_time")
         trial_time = trial_time_value.strip() if isinstance(trial_time_value, str) else ""
