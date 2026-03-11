@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     llm_facts_assist_enabled: bool = Field(default=False)
     llm_facts_assist_mode: str = Field(default="shadow")
 
+    # Langfuse observability
+    langfuse_enabled: bool = Field(default=False)
+    langfuse_secret_key: str | None = Field(default=None)
+    langfuse_public_key: str | None = Field(default=None)
+    langfuse_base_url: str = Field(default="https://cloud.langfuse.com")
+
     @field_validator("kb_spreadsheet_id")
     @classmethod
     def _normalize_kb_spreadsheet_id(cls, value: str | None) -> str | None:

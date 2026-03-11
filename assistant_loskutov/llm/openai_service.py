@@ -8,6 +8,14 @@ import httpx
 
 from assistant_loskutov.dialog.facts import extract_trial_time
 
+try:
+    from langfuse import observe
+except ImportError:  # langfuse not installed or not configured
+    def observe(**_kw):  # type: ignore[misc]
+        def _decorator(fn):  # type: ignore[no-untyped-def]
+            return fn
+        return _decorator
+
 class LLMError(RuntimeError):
     pass
 
@@ -25,6 +33,7 @@ class OpenAIService:
         self._config = config
         self._client = client
 
+    @observe(name="llm-rewrite-draft", as_type="generation")
     def rewrite_draft(self, draft: str, *, context: str) -> dict[str, str]:
         system_prompt = (
             "Ты — репетитор, общающийся напрямую с клиентом (он думает, что общается с преподавателем).\n"
@@ -251,6 +260,7 @@ class OpenAIService:
             "trial_time_response": parsed.get("trial_time_response") or None,
         }
 
+    @observe(name="llm-propose-facts", as_type="generation")
     def propose_facts(
         self,
         *,
@@ -318,6 +328,7 @@ class OpenAIService:
             "confidence": confidence,
         }
 
+    @observe(name="llm-classify-plan-b", as_type="generation")
     def classify_plan_b_response(self, incoming_text: str) -> str:
         """Classify client response to Plan B (video presentation) offer.
 
@@ -345,6 +356,7 @@ class OpenAIService:
         except LLMError:
             return "unclear"
 
+    @observe(name="llm-classify-pause", as_type="generation")
     def classify_pause_intent(self, incoming_text: str) -> str:
         """Verify whether ambiguous words signal real pause intent.
 
@@ -386,6 +398,7 @@ class OpenAIService:
             # On LLM failure, assume pause to preserve existing behavior
             return "pause"
 
+    @observe(name="llm-classify-unavailability", as_type="generation")
     def classify_global_unavailability(self, incoming_text: str, *, history: list[str] | None = None) -> str:
         """Classify whether client indicates global unavailability or specific slot rejection.
 

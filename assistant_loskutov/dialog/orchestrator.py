@@ -6,6 +6,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+try:
+    from langfuse import observe
+except ImportError:
+    def observe(**_kw):  # type: ignore[misc]
+        def _decorator(fn):  # type: ignore[no-untyped-def]
+            return fn
+        return _decorator
+
 from assistant_loskutov.core.settings import get_settings
 from assistant_loskutov.dialog.compose import (
     PLAN_B_NO_SLOTS_TEXT,
@@ -383,6 +391,7 @@ class DialogOrchestrator:
             return False
         return bool(_RE_LIKE_TIME_CHOICE.search(incoming_text))
 
+    @observe(name="dialog-apply-facts-assist")
     def _apply_llm_facts_assist(
         self,
         *,
@@ -455,6 +464,7 @@ class DialogOrchestrator:
 
         updated_meta.update(current_facts)
 
+    @observe(name="dialog-generate-draft")
     def generate_draft(
         self,
         incoming_text: str,
