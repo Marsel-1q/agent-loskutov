@@ -27,6 +27,12 @@ def _pick(row: dict[str, str], keys: list[str]) -> str | None:
     for key in keys:
         if key in row and row[key].strip():
             return row[key].strip()
+    # Fallback: prefix match for messy Google Sheets headers
+    # e.g. "предмет математика физика..." should match "предмет"
+    for key in keys:
+        for row_key in row:
+            if row_key.startswith(key) and row[row_key].strip():
+                return row[row_key].strip()
     return None
 
 
@@ -318,6 +324,35 @@ class KnowledgeBaseService:
 
     def _parse_schedule(self, rows: list[dict[str, str]]) -> list[ScheduleItem]:
         schedule: list[ScheduleItem] = []
+        # Extract subjects embedded in the header column name.
+        # Some sheets use a header like "Предмет Математика Физика История Обществознание"
+        # to list subjects that have NO available trial slots.
+        # We create ScheduleItem entries with no time for these so the slot
+        # selection knows they exist but have no slots → triggers Plan B.
+        _header_subjects_added: set[str] = set()
+        if rows:
+            for col_key in rows[0]:
+                if col_key.startswith("предмет ") and len(col_key) > len("предмет "):
+                    header_tail = col_key[len("предмет "):].strip()
+                    # Split by known subject-like tokens (capitalized words)
+                    import re as _re
+                    tokens = _re.split(r"\s+", header_tail)
+                    current_subject: list[str] = []
+                    for token in tokens:
+                        if token and token[0].isupper() and current_subject:
+                            # Previous accumulated tokens form a subject
+                            subj = " ".join(current_subject)
+                            if subj not in _header_subjects_added:
+                                schedule.append(ScheduleItem(subject=subj))
+                                _header_subjects_added.add(subj)
+                            current_subject = [token]
+                        else:
+                            current_subject.append(token)
+                    if current_subject:
+                        subj = " ".join(current_subject)
+                        if subj not in _header_subjects_added:
+                            schedule.append(ScheduleItem(subject=subj))
+                            _header_subjects_added.add(subj)
         for row in rows:
             schedule.append(
                 ScheduleItem(
