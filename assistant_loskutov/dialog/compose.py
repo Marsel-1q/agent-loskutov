@@ -23,7 +23,7 @@ PLAN_B_PRESENTATION_TEXT = (
 )
 
 PLAN_B_NO_SLOTS_TEXT = (
-    "Запись начинается с пробного урока, но на ближайшие дни свободных мест нет. "
+    "Сейчас пробные занятия не провожу. Но у меня есть план Б. "
     "Могу отправить видео с презентацией курса — это то, что я рассказываю "
     "в конце пробного урока. Так Вы сэкономите время и поймете, как проходят занятия. Что думаете?"
 )
@@ -118,11 +118,24 @@ def _format_schedule(kb: KnowledgeBaseSnapshot, *, subject: str | None = None, l
     return "Расписание:\n" + "\n".join(f"- {line}" for line in lines)
 
 
-def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) -> str | None:
+def _extract_exam_type_from_subject(subject_text: str) -> str | None:
+    """Extract exam type (ОГЭ/ЕГЭ) from subject string like 'Биология ЕГЭ'."""
+    if not subject_text:
+        return None
+    normalized = subject_text.upper()
+    if "ЕГЭ" in normalized:
+        return "ЕГЭ"
+    if "ОГЭ" in normalized:
+        return "ОГЭ"
+    return None
+
+
+def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None, exam_type: str | None = None) -> str | None:
     if not kb.schedule:
         return None
 
     subject_norm = _normalize_value(subject) if subject else None
+    exam_type_norm = _normalize_value(exam_type) if exam_type else None
     seen: set[str] = set()
     slots: list[str] = []
     for item in kb.schedule:
@@ -134,6 +147,13 @@ def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) 
                 continue
         elif subject_norm and not item.subject:
             continue
+
+        # Filter by exam_type if specified
+        if exam_type_norm and item.subject:
+            item_exam_type = _extract_exam_type_from_subject(item.subject)
+            if item_exam_type and _normalize_value(item_exam_type) != exam_type_norm:
+                continue
+
         value = item.time.strip()
         if not value or value in seen:
             continue
@@ -141,7 +161,8 @@ def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) 
         slots.append(value)
 
     # Fallback: return generic trial slots when subject-specific rows are absent.
-    if subject_norm and not slots:
+    # BUT: only if exam_type wasn't specified (to avoid cross-pollinating ОГЭ/ЕГЭ)
+    if subject_norm and not slots and not exam_type_norm:
         for item in kb.schedule:
             value = (item.time or "").strip()
             if not value or value in seen:
@@ -154,16 +175,19 @@ def _trial_slots_for_subject(kb: KnowledgeBaseSnapshot, *, subject: str | None) 
     return " / ".join(slots)
 
 
-def _pick_one_trial_slot(kb: KnowledgeBaseSnapshot, *, subject: str | None, skip_n: int = 0) -> str | None:
+def _pick_one_trial_slot(kb: KnowledgeBaseSnapshot, *, subject: str | None, exam_type: str | None = None, skip_n: int = 0) -> str | None:
     """Pick ONE trial slot for the subject and format as a concrete proposal.
 
     Args:
+        subject: subject name to filter by
+        exam_type: exam type (ОГЭ/ЕГЭ) to filter by
         skip_n: number of matching slots to skip (0 = first, 1 = second, etc.)
     """
     if not kb.schedule:
         return None
 
     subject_norm = _normalize_value(subject) if subject else None
+    exam_type_norm = _normalize_value(exam_type) if exam_type else None
     matches: list[ScheduleItem] = []
 
     # Collect all subject-specific matches
@@ -174,13 +198,18 @@ def _pick_one_trial_slot(kb: KnowledgeBaseSnapshot, *, subject: str | None, skip
             if item.subject:
                 item_subject = _normalize_value(item.subject)
                 if item_subject == subject_norm or subject_norm in item_subject or item_subject in subject_norm:
+                    # Filter by exam_type if specified
+                    if exam_type_norm:
+                        item_exam_type = _extract_exam_type_from_subject(item.subject)
+                        if item_exam_type and _normalize_value(item_exam_type) != exam_type_norm:
+                            continue
                     matches.append(item)
 
     # Fallback to all available slots ONLY when the subject is completely
-    # unknown in the schedule.  If the subject IS present but has no time
-    # (e.g. "История" row exists with empty time column), that means there
-    # are intentionally no slots → return None, don't cross-pollinate.
-    if not matches and skip_n == 0:
+    # unknown in the schedule AND exam_type is not specified.
+    # If the subject IS present but has no time (e.g. "История" row exists with empty time column),
+    # that means there are intentionally no slots → return None, don't cross-pollinate.
+    if not matches and skip_n == 0 and not exam_type_norm:
         subject_exists_without_time = subject_norm and any(
             item.subject
             and (
@@ -324,7 +353,9 @@ def select_price_text(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str
 def select_trial_slots(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str | None:
     subject_value = meta.get("subject")
     subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
-    return _trial_slots_for_subject(kb, subject=subject)
+    exam_type_value = meta.get("exam_type")
+    exam_type = exam_type_value if isinstance(exam_type_value, str) and exam_type_value.strip() else None
+    return _trial_slots_for_subject(kb, subject=subject, exam_type=exam_type)
 
 
 def select_vk_url(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any]) -> str:
@@ -337,8 +368,10 @@ def select_trial_slot_proposal(kb: KnowledgeBaseSnapshot, *, meta: dict[str, Any
     """Pick ONE concrete trial slot and format as a proposal question."""
     subject_value = meta.get("subject")
     subject = subject_value if isinstance(subject_value, str) and subject_value.strip() else None
+    exam_type_value = meta.get("exam_type")
+    exam_type = exam_type_value if isinstance(exam_type_value, str) and exam_type_value.strip() else None
     skip_n = int(meta.get("trial_slots_proposed_count", 0))
-    return _pick_one_trial_slot(kb, subject=subject, skip_n=skip_n)
+    return _pick_one_trial_slot(kb, subject=subject, exam_type=exam_type, skip_n=skip_n)
 
 
 _RE_PLACEHOLDER = re.compile(r"{([a-zA-Z0-9_]+)}")
@@ -503,9 +536,9 @@ def compose_base_draft(
     trial_invite_sent = bool(meta.get("trial_invite_sent"))
     price_text = _find_price_text(kb, subject=subject, exam_type=exam_type, lesson_format=lesson_format) or ""
     schedule = _format_schedule(kb, subject=subject) or ""
-    trial_slots = _trial_slots_for_subject(kb, subject=subject) or ""
+    trial_slots = _trial_slots_for_subject(kb, subject=subject, exam_type=exam_type) or ""
     skip_n = int(meta.get("trial_slots_proposed_count", 0))
-    trial_slot_proposal = _pick_one_trial_slot(kb, subject=subject, skip_n=skip_n) or ""
+    trial_slot_proposal = _pick_one_trial_slot(kb, subject=subject, exam_type=exam_type, skip_n=skip_n) or ""
     vk_url = _pick_vk_url(kb, subject)
 
     context = {
