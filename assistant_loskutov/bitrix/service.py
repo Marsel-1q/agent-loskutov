@@ -197,6 +197,17 @@ class BitrixService:
             pass
         return None
 
+    def get_openlines_dialog_raw(self, params: dict) -> dict | None:
+        """Get dialog info using arbitrary params (USER_CODE, CHAT_ID, DIALOG_ID)."""
+        try:
+            data = self.call("imopenlines.dialog.get", params)
+            result = data.get("result")
+            if isinstance(result, dict):
+                return result
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
     def get_chat_history(self, chat_id: int, session_id: int, limit: int = 20) -> list[dict]:
         """Fetch message history from Bitrix OpenLines.
         

@@ -33,14 +33,39 @@ _EMPTY_RESULT = BitrixPublishResult(
 )
 
 
-def _build_dialog_id(openline_chat_id: str) -> str:
-    """Convert openline_chat_id to a dialog_id suitable for im.message.add."""
+def _resolve_dialog_id(openline_chat_id: str, bitrix_service: BitrixService) -> str | None:
+    """Resolve openline_chat_id to a numeric dialog_id (chatXXX) for im.message.add.
+
+    openline_chat_id can be:
+      - 'chat123' → already correct
+      - '123' → convert to 'chat123'
+      - USER_CODE like 'u2i-hTXCF...' → resolve via imopenlines.dialog.get
+    """
     chat_id = openline_chat_id.strip()
-    if chat_id.startswith("chat"):
+    if chat_id.startswith("chat") and chat_id[4:].isdigit():
         return chat_id
     if chat_id.isdigit():
         return f"chat{chat_id}"
-    return chat_id
+
+    # USER_CODE — need to resolve via imopenlines.dialog.get
+    try:
+        dialog_params: dict[str, str] = {}
+        if chat_id.startswith("u2i-") or chat_id.startswith("livechat"):
+            dialog_params = {"USER_CODE": chat_id}
+        else:
+            dialog_params = {"DIALOG_ID": chat_id}
+
+        dialog_info = bitrix_service.get_openlines_dialog_raw(dialog_params)
+        if not dialog_info:
+            logger.warning("Cannot resolve dialog for chat_id=%s: dialog.get returned None", chat_id)
+            return None
+        internal_id = dialog_info.get("id") or dialog_info.get("ID")
+        if internal_id:
+            return f"chat{internal_id}"
+        logger.warning("Cannot resolve dialog for chat_id=%s: no 'id' in response", chat_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Failed to resolve dialog_id for chat_id=%s: %s", chat_id, exc)
+    return None
 
 
 def publish_draft_to_bitrix(
@@ -137,25 +162,33 @@ def publish_draft_to_bitrix(
 
     # --- Prod mode: send direct message to client (unless handoff) ---
     if settings.agent_prod_mode and not handoff_reason and draft_text.strip():
-        dialog_id = _build_dialog_id(conversation.openline_chat_id)
-        try:
-            bitrix_service.send_message_to_chat(
-                dialog_id=dialog_id,
-                message=draft_text,
-            )
-            message_sent = True
-            logger.info(
-                "Sent direct message to client: dialog_id=%s entity_id=%s",
-                dialog_id,
-                entity_id,
-            )
-        except Exception as exc:  # noqa: BLE001
-            msg_error = f"Failed to send message: {exc}"
+        dialog_id = _resolve_dialog_id(conversation.openline_chat_id, bitrix_service)
+        if dialog_id is None:
+            msg_error = f"Cannot resolve dialog_id for chat {conversation.openline_chat_id}"
             logger.error(msg_error)
             if bitrix_error:
                 bitrix_error = f"{bitrix_error}; {msg_error}"
             else:
                 bitrix_error = msg_error
+        else:
+            try:
+                bitrix_service.send_message_to_chat(
+                    dialog_id=dialog_id,
+                    message=draft_text,
+                )
+                message_sent = True
+                logger.info(
+                    "Sent direct message to client: dialog_id=%s entity_id=%s",
+                    dialog_id,
+                    entity_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                msg_error = f"Failed to send message: {exc}"
+                logger.error(msg_error)
+                if bitrix_error:
+                    bitrix_error = f"{bitrix_error}; {msg_error}"
+                else:
+                    bitrix_error = msg_error
 
     # --- Update lead fields ---
     if entity_type == "lead":

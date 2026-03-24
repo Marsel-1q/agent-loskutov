@@ -48,7 +48,7 @@ def _make_mock(*, assigned_by_id: str = "1") -> _BitrixMock:
         if url.endswith("im.message.add.json"):
             return httpx.Response(200, json={"result": 999})
         if url.endswith("imopenlines.dialog.get.json"):
-            return httpx.Response(200, json={"result": {}})
+            return httpx.Response(200, json={"result": {"id": 12345, "chat_id": 12345}})
         return httpx.Response(404, json={"error": "UNKNOWN"})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))

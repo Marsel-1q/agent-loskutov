@@ -243,7 +243,19 @@ def sync_bitrix_history(
         new_messages_count += 1
 
     if new_messages_count > 0:
-        db.flush()
-        logger.info("Added %d NEW messages from Bitrix for chat %s", new_messages_count, event.openline_chat_id)
+        try:
+            nested = db.begin_nested()  # SAVEPOINT
+            db.flush()
+            nested.commit()
+            logger.info("Added %d NEW messages from Bitrix for chat %s", new_messages_count, event.openline_chat_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to flush Bitrix history messages for chat %s (likely duplicates): %s",
+                event.openline_chat_id,
+                exc,
+            )
+            db.rollback()
+            # Expunge any pending objects so the session is clean
+            db.expire_all()
 
     return load_recent_history(db, conversation_id=conversation.id, limit=history_limit)
