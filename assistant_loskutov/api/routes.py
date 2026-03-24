@@ -260,6 +260,22 @@ async def bitrix_events(
             crm_entity_type=crm_entity_type or (meta.get("crm_entity_type") if isinstance(meta.get("crm_entity_type"), str) else None),
             crm_entity_id=crm_entity_id or (meta.get("crm_entity_id") if isinstance(meta.get("crm_entity_id"), str) else None),
         )
+        logger.info(
+            "[PUBLISH] chat_id=%s lead_id=%s mode=%s handoff=%s "
+            "message_sent=%s comment_published=%s comment_id=%s "
+            "skipped_assigned_lead=%s lead_updated=%s error=%s draft_len=%d",
+            conversation.openline_chat_id,
+            conversation.lead_id or "-",
+            "PROD" if settings.agent_prod_mode else "TEST",
+            handoff_reason or "-",
+            publish_result.bitrix_message_sent,
+            publish_result.bitrix_published,
+            publish_result.bitrix_comment_id or "-",
+            publish_result.skipped_assigned_lead,
+            publish_result.bitrix_lead_updated,
+            publish_result.bitrix_error or "-",
+            len(draft.draft_text),
+        )
 
     bitrix_error = publish_result.bitrix_error
     if db_error and not bitrix_error:
