@@ -34,5 +34,7 @@ class BitrixEventOut(BaseModel):
     duplicate: bool = False
     bitrix_comment_id: str | None = None
     bitrix_published: bool = False
+    bitrix_message_sent: bool = False
     bitrix_error: str | None = None
     bitrix_lead_updated: bool = False
+    skipped_assigned_lead: bool = False

@@ -305,6 +305,16 @@ class ReplyJobWorker:
                 crm_entity_type=crm_entity_type if isinstance(crm_entity_type, str) else None,
                 crm_entity_id=crm_entity_id if isinstance(crm_entity_id, str) else None,
             )
+            # Lead already taken by a manager — skip silently
+            if publish_result.skipped_assigned_lead:
+                logger.info("Reply job %s skipped — lead assigned to manager", job.id)
+                job.status = REPLY_JOB_DONE
+                job.locked_by = None
+                job.locked_at = None
+                job.last_error = None
+                job.draft_message_id = generated.draft_message.id
+                db.commit()
+                return True, False
             # Retry only when comment publish itself failed.
             if not publish_result.bitrix_published and publish_result.bitrix_error:
                 raise RuntimeError(publish_result.bitrix_error)

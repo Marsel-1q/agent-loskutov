@@ -104,8 +104,10 @@ async def bitrix_events(
     publish_result = BitrixPublishResult(
         bitrix_comment_id=None,
         bitrix_published=False,
+        bitrix_message_sent=False,
         bitrix_error=None,
         bitrix_lead_updated=False,
+        skipped_assigned_lead=False,
     )
 
     try:
@@ -283,8 +285,10 @@ async def bitrix_events(
         kb_vk_links_count=kb_vk_links_count,
         bitrix_comment_id=publish_result.bitrix_comment_id,
         bitrix_published=publish_result.bitrix_published,
+        bitrix_message_sent=publish_result.bitrix_message_sent,
         bitrix_error=bitrix_error,
         bitrix_lead_updated=publish_result.bitrix_lead_updated,
+        skipped_assigned_lead=publish_result.skipped_assigned_lead,
     )
 
 

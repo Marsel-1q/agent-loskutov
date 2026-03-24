@@ -140,6 +140,45 @@ class BitrixService:
             pass
         return None
 
+    def is_lead_assigned_to_manager(self, lead_id: str, *, bot_user_id: str | None = None) -> bool:
+        """Check if lead is assigned to a human manager (ASSIGNED_BY_ID != bot/0).
+
+        Args:
+            lead_id: Lead ID in Bitrix
+            bot_user_id: Webhook/bot user ID to exclude from "assigned" check
+
+        Returns:
+            True if lead is assigned to a real manager, False otherwise
+        """
+        lead = self.get_lead(lead_id)
+        if not lead:
+            return False
+        assigned = str(lead.get("ASSIGNED_BY_ID", "") or "").strip()
+        if not assigned or assigned == "0":
+            return False
+        if bot_user_id and assigned == bot_user_id:
+            return False
+        return True
+
+    def send_message_to_chat(self, *, dialog_id: str, message: str) -> str | int:
+        """Send a message to an OpenLines chat via im.message.add.
+
+        Args:
+            dialog_id: Dialog ID, e.g. 'chat123'
+            message: Message text to send
+
+        Returns:
+            Message ID from Bitrix
+        """
+        data = self.call("im.message.add", {
+            "DIALOG_ID": dialog_id,
+            "MESSAGE": message,
+        })
+        result = data.get("result")
+        if result is None:
+            raise RuntimeError("Bitrix error: im.message.add returned empty result")
+        return result
+
     def get_openlines_dialog(self, dialog_id: str) -> dict | None:
         """Get dialog info including session_id.
         

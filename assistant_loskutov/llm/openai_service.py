@@ -249,6 +249,7 @@ class OpenAIService:
         draft_text = parsed.get("draft_text", "")
         if not isinstance(draft_text, str) or not draft_text.strip():
             raise LLMError("LLM returned empty draft_text in JSON")
+    
             
         requirement_state = parsed.get("requirement_state", "")
         if not isinstance(requirement_state, str) or not requirement_state.strip():

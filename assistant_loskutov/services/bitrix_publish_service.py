@@ -17,8 +17,30 @@ logger = logging.getLogger(__name__)
 class BitrixPublishResult:
     bitrix_comment_id: str | None
     bitrix_published: bool
+    bitrix_message_sent: bool
     bitrix_error: str | None
     bitrix_lead_updated: bool
+    skipped_assigned_lead: bool
+
+
+_EMPTY_RESULT = BitrixPublishResult(
+    bitrix_comment_id=None,
+    bitrix_published=False,
+    bitrix_message_sent=False,
+    bitrix_error=None,
+    bitrix_lead_updated=False,
+    skipped_assigned_lead=False,
+)
+
+
+def _build_dialog_id(openline_chat_id: str) -> str:
+    """Convert openline_chat_id to a dialog_id suitable for im.message.add."""
+    chat_id = openline_chat_id.strip()
+    if chat_id.startswith("chat"):
+        return chat_id
+    if chat_id.isdigit():
+        return f"chat{chat_id}"
+    return chat_id
 
 
 def publish_draft_to_bitrix(
@@ -34,12 +56,7 @@ def publish_draft_to_bitrix(
     crm_entity_id: str | None,
 ) -> BitrixPublishResult:
     if bitrix_service is None:
-        return BitrixPublishResult(
-            bitrix_comment_id=None,
-            bitrix_published=False,
-            bitrix_error=None,
-            bitrix_lead_updated=False,
-        )
+        return _EMPTY_RESULT
 
     entity_type = crm_entity_type or ("lead" if conversation.lead_id else None)
     entity_id = crm_entity_id or conversation.lead_id
@@ -47,17 +64,44 @@ def publish_draft_to_bitrix(
         return BitrixPublishResult(
             bitrix_comment_id=None,
             bitrix_published=False,
+            bitrix_message_sent=False,
             bitrix_error=(
                 "Cannot publish draft: failed to resolve CRM entity (lead/deal) for this message. "
                 "Ensure BITRIX_WEBHOOK_URL has `imopenlines` scope (so we can call imopenlines.dialog.get), "
                 "or that the event payload includes auth[access_token]."
             ),
             bitrix_lead_updated=False,
+            skipped_assigned_lead=False,
         )
+
+    # --- Prod mode: check if lead is already assigned to a human manager ---
+    if settings.agent_prod_mode and entity_type == "lead" and entity_id:
+        try:
+            is_managed = bitrix_service.is_lead_assigned_to_manager(
+                entity_id, bot_user_id=settings.bitrix_bot_user_id
+            )
+            if is_managed:
+                logger.info(
+                    "Skipping lead %s — already assigned to a manager (prod mode)",
+                    entity_id,
+                )
+                return BitrixPublishResult(
+                    bitrix_comment_id=None,
+                    bitrix_published=False,
+                    bitrix_message_sent=False,
+                    bitrix_error=None,
+                    bitrix_lead_updated=False,
+                    skipped_assigned_lead=True,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to check lead assignment for %s: %s", entity_id, exc)
+            # On error, proceed cautiously — don't skip
 
     state = conversation.state
     meta = dict(conversation.meta or {})
     priority = conversation.priority or compute_priority(incoming_text, meta=meta)
+
+    # --- Build timeline comment (always created, in both modes) ---
     comment_lines: list[str] = [
         f"🤖 Draft-ответ (state={state}, priority={priority or '-'}):",
         draft_text,
@@ -72,6 +116,7 @@ def publish_draft_to_bitrix(
     bitrix_comment_id: str | int | None = None
     bitrix_error: str | None = None
     lead_updated = False
+    message_sent = False
 
     try:
         bitrix_comment_id = bitrix_service.add_timeline_comment(
@@ -90,6 +135,29 @@ def publish_draft_to_bitrix(
     except Exception as exc:  # noqa: BLE001
         bitrix_error = str(exc)
 
+    # --- Prod mode: send direct message to client (unless handoff) ---
+    if settings.agent_prod_mode and not handoff_reason and draft_text.strip():
+        dialog_id = _build_dialog_id(conversation.openline_chat_id)
+        try:
+            bitrix_service.send_message_to_chat(
+                dialog_id=dialog_id,
+                message=draft_text,
+            )
+            message_sent = True
+            logger.info(
+                "Sent direct message to client: dialog_id=%s entity_id=%s",
+                dialog_id,
+                entity_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            msg_error = f"Failed to send message: {exc}"
+            logger.error(msg_error)
+            if bitrix_error:
+                bitrix_error = f"{bitrix_error}; {msg_error}"
+            else:
+                bitrix_error = msg_error
+
+    # --- Update lead fields ---
     if entity_type == "lead":
         field_map: dict[str, str | None] = {
             "state": settings.bitrix_lead_field_state,
@@ -133,8 +201,9 @@ def publish_draft_to_bitrix(
 
     return BitrixPublishResult(
         bitrix_comment_id=str(bitrix_comment_id) if bitrix_comment_id is not None else None,
-        # Comment publish is the primary action; lead update/stage errors are secondary.
         bitrix_published=bitrix_comment_id is not None,
+        bitrix_message_sent=message_sent,
         bitrix_error=bitrix_error,
         bitrix_lead_updated=lead_updated,
+        skipped_assigned_lead=False,
     )
