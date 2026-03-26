@@ -1,19 +1,67 @@
-# assistent_loskutov
+# AI Agent Loskutov
 
-MVP “суфлёр” ассистента для репетитора (Bitrix24 Open Lines → backend → draft‑ответ в таймлайне лида).
+AI-ассистент для репетитора, интегрированный с Bitrix24 Open Lines. Автоматически обрабатывает входящие сообщения от клиентов (WhatsApp, Telegram и др.), ведёт диалог по воронке продаж и помогает записать на пробный урок.
 
-стек: Python 3.13+, FastAPI, SQLAlchemy 2 + Alembic, PostgreSQL (Docker Compose), httpx (Bitrix24/OpenAI/Google Sheets)
+## Что делает
 
-См. подробное ТЗ/архитектуру: `plan.md`.
-Разбивка по этапам: `mvp_stages.md`.
+- **Принимает сообщения** из Bitrix24 Open Lines (WhatsApp, Telegram, VK и пр.)
+- **Ведёт воронку продаж**: выясняет экзамен, предмет, роль (ученик/родитель), предлагает пробный урок
+- **Использует базу знаний** из Google Sheets (цены, расписание, FAQ, шаблоны)
+- **Генерирует ответы** через LLM (OpenAI GPT-4o / Claude) с валидацией и fallback на детерминистические шаблоны
+- **Агрегирует серии сообщений** (debounce) — клиент пишет 5 коротких сообщений, агент отвечает одним связным ответом
+- **Обновляет CRM**: заполняет UF-поля лида (состояние, экзамен, предмет, приоритет), двигает стадию лида
+- **Передаёт менеджеру** (handoff) при необходимости — оставляет комментарий в таймлайне без прямого сообщения клиенту
+- **Не берёт чужих лидов**: если лид уже взят менеджером — агент его не трогает
 
----
+## Режимы работы
 
-## Локальный запуск (Этап 1)
+| Режим | `AGENT_PROD_MODE` | Поведение |
+|-------|:-:|-----------|
+| **Тест** | `false` | Только timeline-комментарии (менеджер видит, клиент — нет) |
+| **Прод** | `true` | Прямые сообщения клиенту + timeline-комментарий для менеджера |
 
-### 1) Зависимости
-- Python 3.13+
-- Docker (для Postgres)
+В прод-режиме при handoff агент оставляет только комментарий (не пишет клиенту).
+
+## Архитектура
+
+```
+assistant_loskutov/
+├── api/              # FastAPI routes, schemas, webhook-обработчик
+├── bitrix/           # Bitrix24 REST API клиент (CRM, Open Lines, IM)
+├── core/             # Настройки (pydantic-settings), DI
+├── db/               # SQLAlchemy модели, сессия, Alembic миграции
+├── dialog/           # FSM-оркестратор, handoff-детектор, приоритизация
+├── kb/               # Google Sheets KB (цены, расписание, FAQ)
+├── llm/              # OpenAI/Claude сервис, prompt-шаблоны
+├── services/         # Бизнес-логика: publish, history sync, reply generation
+└── workers/          # Background worker (debounce reply jobs)
+```
+
+### Поток данных
+
+```
+Bitrix24 Open Lines → webhook POST /bitrix/events
+  → парсинг события, синхронизация истории чата
+  → FSM-оркестратор (определение состояния, draft-ответ)
+  → LLM rewrite (опционально)
+  → publish в Bitrix (комментарий / сообщение)
+  → обновление CRM-полей лида
+```
+
+При `REPLY_DEBOUNCE_ENABLED=true` webhook только сохраняет сообщение и ставит задачу в очередь. Background worker агрегирует серию сообщений и отвечает одним ответом.
+
+## Стек
+
+- **Python 3.13+**, FastAPI, Uvicorn
+- **SQLAlchemy 2** + Alembic (PostgreSQL)
+- **httpx** — HTTP-клиент для Bitrix24, OpenAI, Google Sheets
+- **pydantic-settings** — конфигурация через `.env`
+- **Langfuse** — observability (опционально)
+- **Docker** — деплой (docker-compose)
+
+## Быстрый старт
+
+### 1. Зависимости
 
 ```bash
 python3 -m venv .venv
@@ -21,49 +69,63 @@ source .venv/bin/activate
 pip install -r requirements-dev.txt
 ```
 
-### 2) Postgres
+### 2. PostgreSQL
 
 ```bash
 docker compose up -d db
 ```
 
-### 3) Конфиг
+### 3. Конфигурация
 
 ```bash
 cp .env.example .env
+# Заполни DATABASE_URL, BITRIX_WEBHOOK_URL, OPENAI_API_KEY, KB_SPREADSHEET_ID
 ```
 
-Минимум нужно задать `DATABASE_URL`. Остальные переменные можно оставить пустыми на Этапе 1.
-
-### 4) Миграции
+### 4. Миграции
 
 ```bash
 alembic upgrade head
 ```
 
-### 5) Запуск API
+### 5. Запуск API
 
 ```bash
 uvicorn assistant_loskutov.main:app --reload --port 8000
-
-
 ```
 
-### 5.1) Запуск worker (для debounce-режима)
-
-Если включен `REPLY_DEBOUNCE_ENABLED=true`, обязательно запусти отдельный worker-процесс:
+### 6. Запуск worker (обязательно при `REPLY_DEBOUNCE_ENABLED=true`)
 
 ```bash
 python -m assistant_loskutov.workers.reply_job_worker
 ```
 
-Проверка:
+### 7. Проверка
 
 ```bash
 curl http://127.0.0.1:8000/health
 ```
 
-### 6) Тестовый входящий “event”
+## Docker (прод)
+
+Проект деплоится через `docker/docker-compose.yml` — два контейнера:
+- `ai-agent-loskutov` — API (порт 8005)
+- `ai-agent-loskutov-worker` — background worker
+
+```bash
+cd docker
+docker compose up -d
+```
+
+## Тесты
+
+```bash
+pytest
+```
+
+Тесты используют SQLite in-memory (без Docker/Postgres).
+
+## Тестовый запрос
 
 ```bash
 curl -X POST http://127.0.0.1:8000/bitrix/events \
@@ -77,146 +139,63 @@ curl -X POST http://127.0.0.1:8000/bitrix/events \
   }'
 ```
 
-Ответ будет содержать `draft_text` и `state` (на Этапе 2), а в БД появятся 2 сообщения: `in` и `out_draft`.
-
-Если включен debounce (`REPLY_DEBOUNCE_ENABLED=true`), webhook обычно возвращает:
-- `queued=true`
-- `reply_job_id`
-- `reply_due_at`
-
-А `draft_text` появляется позже, когда worker обработает job и опубликует draft в Bitrix.
-
-### 7) Тесты
-
-```bash
-pytest
-```
-
----
-
-## Этап 2 (KB + FSM + LLM)
-
-### Google Sheets (KB)
-Если таблица публичная “Anyone with link can view”, достаточно указать её ID или URL:
-
-```env
-KB_SPREADSHEET_ID=https://docs.google.com/spreadsheets/d/<ID>/edit?usp=sharing
-```
-
-Ожидаемые названия листов:
-- `Цены`
-- `Расписание`
-- `Шаблоны сообщений`
-- `faq`
-- `Ссылки на ВК`
-
-Формат листа `Расписание`:
-- **Обычный**: колонки `предмет`, `день недели`, `время`, `формат` (можно без части колонок).
-- **Слоты пробного урока** (упрощённый): колонки `предмет`, `расписание уроков` — во 2-й колонке перечислите доступные времена (например: `10:30, 11:10, 13:30, 17:00`).
-
-На этапе `INVITE_TRIAL` ассистент подставляет слоты пробного урока из этого листа в draft‑ответ.
-
-### OpenAI
-Ключ **не добавляй в репозиторий**, только в локальный `.env`:
-
-```env
-OPENAI_API_KEY=...
-OPENAI_MODEL=gpt-4o
-```
-
 ## Переменные окружения
 
-См. `.env.example`.
+Полный список — см. `.env.example`. Основные:
 
-- `DATABASE_URL` — например: `postgresql+psycopg://postgres:postgres@localhost:5432/assistant_loskutov`
-- `BITRIX_WEBHOOK_URL` — базовый URL входящего вебхука Bitrix24 (для следующих этапов), пример: `https://YOUR_DOMAIN.bitrix24.ru/rest/1/WEBHOOK_TOKEN/`
-- `BITRIX_TIMEOUT_SECONDS` — таймаут вызовов Bitrix API (сек).
-- `BITRIX_DRAFT_COMMENT_HIDDEN` — публиковать draft‑комментарий как скрытый (`true/false`, по умолчанию `true`).
-- `BITRIX_LEAD_FIELD_STATE` — UF‑поле лида для `state` (например, `UF_CRM_...`).
-- `BITRIX_LEAD_FIELD_EXAM_TYPE` — UF‑поле лида для `exam_type`.
-- `BITRIX_LEAD_FIELD_SUBJECT` — UF‑поле лида для `subject`.
-- `BITRIX_LEAD_FIELD_ROLE` — UF‑поле лида для `role`.
-- `BITRIX_LEAD_FIELD_NEED_HUMAN` — UF‑поле лида для `need_human` (записывается `Y/N`).
-- `BITRIX_LEAD_FIELD_PRIORITY` — UF‑поле лида для `priority` (`P1..P5`).
-- `ALERTS_WEBHOOK_URL` — опциональный URL для POST-алертов при `reply_job FAILED` (если пусто, алерт только в логах).
-- `REPLY_DEBOUNCE_ENABLED` — включает новый async debounce-режим (`true/false`).
-- `REPLY_DEBOUNCE_SECONDS` — базовое окно тишины перед ответом (по умолчанию `120`).
-- `REPLY_EARLY_FLUSH_SECONDS` — ранний flush (по умолчанию `120`), когда уже собраны ключевые факты (`exam_type` + `subject`).
-- `REPLY_MAX_WAIT_SECONDS` — максимальная длина окна агрегации (по умолчанию `120`).
-- `REPLY_WORKER_POLL_SECONDS` — интервал опроса очереди worker-ом.
-- `REPLY_WORKER_MAX_ATTEMPTS` — максимум попыток обработки job.
-- `REPLY_WORKER_LOCK_TIMEOUT_SECONDS` — TTL lock для `PROCESSING` job (после истечения job переедет в `RETRY`).
-- `REPLY_RETRY_SCHEDULE_SECONDS` — фиксированный backoff retry, строка секунд через запятую (например, `10,30,120,300,600`).
-- `KB_SPREADSHEET_ID` — ID или URL Google Sheets (публичной) с базой знаний.
-- `KB_TTL_SECONDS` — TTL кэша KB (сек).
-- `OPENAI_API_KEY` — ключ OpenAI.
-- `OPENAI_MODEL` — модель (например, `gpt-4o`).
-- `OPENAI_BASE_URL` — базовый URL OpenAI API (по умолчанию `https://api.openai.com/v1`).
-- `OPENAI_TIMEOUT_SECONDS` — таймаут LLM (сек).
-- `LLM_REWRITE_FUNNEL_ENABLED` — разрешает LLM переформулировать ответы в funnel-state (`ASK_EXAM_TYPE/INVITE_TRIAL/ASK_ROLE/SEND_VK_LINK`) с последующей state-aware валидацией и fallback на deterministic draft.
-- `LLM_FACTS_ASSIST_ENABLED` — включает LLM-помощник извлечения фактов (`true/false`).
-- `LLM_FACTS_ASSIST_MODE` — режим помощника фактов: `shadow` (только лог) или `enforce` (валидированные факты применяются).
+### Общие
+| Переменная | Описание | Default |
+|------------|----------|---------|
+| `DATABASE_URL` | PostgreSQL connection string | — |
+| `AGENT_PROD_MODE` | `true` = прямые сообщения клиенту, `false` = только комментарии | `false` |
 
-## Режимы работы `/bitrix/events`
+### Bitrix24
+| Переменная | Описание | Default |
+|------------|----------|---------|
+| `BITRIX_WEBHOOK_URL` | URL входящего вебхука Bitrix24 | — |
+| `BITRIX_BOT_USER_ID` | ID webhook-пользователя (для проверки владельца лида) | `1` |
+| `BITRIX_TIMEOUT_SECONDS` | Таймаут Bitrix API (сек) | `30` |
+| `BITRIX_DRAFT_COMMENT_HIDDEN` | Скрытый комментарий | `true` |
+| `BITRIX_LEAD_STAGE_UPDATES_ENABLED` | Двигать стадию лида | `true` |
+| `BITRIX_LEAD_FIELD_*` | UF-поля лида (STATE, EXAM_TYPE, SUBJECT, ROLE, NEED_HUMAN, PRIORITY) | — |
+| `ALERTS_WEBHOOK_URL` | URL для POST-алертов при ошибках worker | — |
 
-- `REPLY_DEBOUNCE_ENABLED=false`:
-  - старый sync-режим;
-  - draft генерируется прямо в webhook;
-  - в ответе обычно есть `draft_text`.
+### Debounce / Worker
+| Переменная | Описание | Default |
+|------------|----------|---------|
+| `REPLY_DEBOUNCE_ENABLED` | Async debounce-режим | `false` |
+| `REPLY_DEBOUNCE_SECONDS` | Окно тишины до ответа (сек) | `120` |
+| `REPLY_EARLY_FLUSH_SECONDS` | Ранний flush при наличии фактов | `120` |
+| `REPLY_MAX_WAIT_SECONDS` | Макс. окно агрегации | `120` |
+| `REPLY_WORKER_POLL_SECONDS` | Интервал опроса очереди | `1.0` |
+| `REPLY_WORKER_MAX_ATTEMPTS` | Макс. попыток обработки | `5` |
+| `REPLY_RETRY_SCHEDULE_SECONDS` | Backoff (через запятую) | `10,30,120,300,600` |
 
-- `REPLY_DEBOUNCE_ENABLED=true`:
-  - ingest-only webhook (быстрый ACK + постановка задачи в очередь);
-  - worker агрегирует серию коротких сообщений и отправляет один связный ответ;
-  - если worker не запущен, ответы будут копиться в `reply_jobs` и не публиковаться.
+### LLM
+| Переменная | Описание | Default |
+|------------|----------|---------|
+| `OPENAI_API_KEY` | Ключ OpenAI | — |
+| `OPENAI_MODEL` | Модель | `chatgpt-4o-latest` |
+| `OPENAI_BASE_URL` | Base URL API | `https://api.openai.com/v1` |
+| `LLM_REWRITE_FUNNEL_ENABLED` | LLM переформулировка в funnel-стейтах | `false` |
+| `LLM_FACTS_ASSIST_ENABLED` | LLM-помощник извлечения фактов | `false` |
+| `LLM_FACTS_ASSIST_MODE` | `shadow` (только лог) / `enforce` (применяет) | `shadow` |
 
+### База знаний
+| Переменная | Описание | Default |
+|------------|----------|---------|
+| `KB_SPREADSHEET_ID` | ID или URL Google Sheets (публичная таблица) | — |
 
-НЕ ТРОГАТЬ!!!!
+Ожидаемые листы: `Цены`, `Расписание`, `Шаблоны сообщений`, `faq`, `Ссылки на ВК`.
 
-Тип: Локальное приложение (или “свой сценарий”)
-Redirect URI (URL для перенаправления) поставь, например:
-https://parodistically-indicatory-lesa.ngrok-free.dev/bitrix/oauth/callback
-Сохрани — Bitrix покажет:
+### Observability
+| Переменная | Описание | Default |
+|------------|----------|---------|
+| `LANGFUSE_ENABLED` | Включить Langfuse | `false` |
+| `LANGFUSE_SECRET_KEY` | Secret key | — |
+| `LANGFUSE_PUBLIC_KEY` | Public key | — |
+| `LANGFUSE_BASE_URL` | URL Langfuse | `https://cloud.langfuse.com` |
 
-client_id
-client_secret
-(их никому не показывай)
+## Лицензия
 
-Шаг 3. Получи code (в браузере)
-Открой ссылку (подставь CLIENT_ID и тот же redirect_uri один-в-один):
-
-https://b24-vq00ys.bitrix24.ru/oauth/authorize/?client_id=CLIENT_ID&response_type=code&redirect_uri=https%3A%2F%2Fparodistically-indicatory-lesa.ngrok-free.dev%2Fbitrix%2Foauth%2Fcallback
-После подтверждения Bitrix перенаправит тебя на redirect_uri?...code=XXXX.
-
-Важно: даже если у тебя там будет 404 — это нормально. Главное: скопируй code из адресной строки.
-
-Шаг 4. Обменивай code на access_token
-В терминале (подставь свои значения; не присылай их мне):
-
-curl -sS "https://oauth.bitrix.info/oauth/token/?grant_type=authorization_code&client_id=CLIENT_ID&client_secret=CLIENT_SECRET&code=CODE&redirect_uri=https://parodistically-indicatory-lesa.ngrok-free.dev/bitrix/oauth/callback"
-
-В ответе будет JSON с:
-
-access_token
-refresh_token
-expires_in
-Шаг 5. Забинди события на твой handler (вот тут используется access_token)
-Обрати внимание на URL: без /rest/1/<token>/ — тут обычный /rest/... + auth=....
-
-```bash
-curl -sS -X POST "https://b24-o0ycsw.bitrix24.ru/rest/20135/k1ofkoeen3pitzdh/" \
-  -d "auth=ACCESS_TOKEN" \
-  -d "event=ONCRMACTIVITYADD" \
-  -d "handler=https://ai-loskutov.testant.online/bitrix/events"
-
-curl -sS -X POST "https://b24-vq00ys.bitrix24.ru/rest/event.bind.json" \
-  -d "auth=ACCESS_TOKEN" \
-  -d "event=ONCRMACTIVITYUPDATE" \
-  -d "handler=https://parodistically-indicatory-lesa.ngrok-free.dev/bitrix/events"
-Ожидаешь: "result":true.
-
-curl -sS -X POST "https://b24-vq00ys.bitrix24.ru/rest/event.bind.json" \
-  -d "auth=52cd4a69007f5046007efd5c0000000100000779160b2bed753dadec658c9126a5464e" \
-  -d "event=OnOpenLineMessageAdd" \
-  -d "handler=https://unslotted-noncombustive-romelia.ngrok-free.dev/bitrix/events"
-  
-```
+Проприетарный. Все права защищены.

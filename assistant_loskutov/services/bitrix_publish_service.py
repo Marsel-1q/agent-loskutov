@@ -33,26 +33,54 @@ _EMPTY_RESULT = BitrixPublishResult(
 )
 
 
-def _resolve_dialog_id(openline_chat_id: str, bitrix_service: BitrixService) -> str | None:
+def _resolve_dialog_id(
+    openline_chat_id: str,
+    bitrix_service: BitrixService,
+    conversation: Conversation | None = None,
+) -> str | None:
     """Resolve openline_chat_id to a numeric dialog_id (chatXXX) for im.message.add.
 
-    openline_chat_id can be:
-      - 'chat123' → already correct
-      - '123' → convert to 'chat123'
-      - USER_CODE like 'u2i-hTXCF...' → resolve via imopenlines.dialog.get
+    Strategy:
+      1. If openline_chat_id is 'chat123' or '123', resolve via imopenlines.dialog.get to get internal id
+      2. If openline_chat_id is USER_CODE (u2i-*, livechat-*), use it directly
+      3. Always prefer openlines_user_code from conversation.meta if available
+
+    Returns:
+      dialog_id in format 'chatXXX' or None if resolution fails
     """
     chat_id = openline_chat_id.strip()
-    if chat_id.startswith("chat") and chat_id[4:].isdigit():
-        return chat_id
-    if chat_id.isdigit():
-        return f"chat{chat_id}"
 
-    # USER_CODE — need to resolve via imopenlines.dialog.get
+    # First, try to get openlines_user_code from conversation meta (most reliable)
+    if conversation is not None:
+        meta = conversation.meta if isinstance(conversation.meta, dict) else {}
+        user_code = meta.get("openlines_user_code")
+        if isinstance(user_code, str) and user_code.strip():
+            try:
+                dialog_info = bitrix_service.get_openlines_dialog_raw({"USER_CODE": user_code.strip()})
+                if dialog_info:
+                    internal_id = dialog_info.get("id") or dialog_info.get("ID")
+                    if internal_id:
+                        return f"chat{internal_id}"
+                    logger.warning(
+                        "Cannot resolve dialog for USER_CODE=%s: no 'id' in response",
+                        user_code,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to resolve dialog for USER_CODE=%s: %s", user_code, exc)
+
+    # Fallback: resolve by chat_id directly
     try:
         dialog_params: dict[str, str] = {}
         if chat_id.startswith("u2i-") or chat_id.startswith("livechat"):
             dialog_params = {"USER_CODE": chat_id}
+        elif chat_id.isdigit():
+            # Numeric chat_id — use as CHAT_ID
+            dialog_params = {"CHAT_ID": int(chat_id)}
+        elif chat_id.startswith("chat") and chat_id[4:].isdigit():
+            # Already in 'chatXXX' format — use as DIALOG_ID
+            dialog_params = {"DIALOG_ID": chat_id}
         else:
+            # Unknown format — try as DIALOG_ID
             dialog_params = {"DIALOG_ID": chat_id}
 
         dialog_info = bitrix_service.get_openlines_dialog_raw(dialog_params)
@@ -162,7 +190,7 @@ def publish_draft_to_bitrix(
 
     # --- Prod mode: send direct message to client (unless handoff) ---
     if settings.agent_prod_mode and not handoff_reason and draft_text.strip():
-        dialog_id = _resolve_dialog_id(conversation.openline_chat_id, bitrix_service)
+        dialog_id = _resolve_dialog_id(conversation.openline_chat_id, bitrix_service, conversation)
         if dialog_id is None:
             msg_error = f"Cannot resolve dialog_id for chat {conversation.openline_chat_id}"
             logger.error(msg_error)

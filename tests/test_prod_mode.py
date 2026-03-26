@@ -48,6 +48,8 @@ def _make_mock(*, assigned_by_id: str = "1") -> _BitrixMock:
         if url.endswith("im.message.add.json"):
             return httpx.Response(200, json={"result": 999})
         if url.endswith("imopenlines.dialog.get.json"):
+            # Always return the same internal id regardless of the params
+            # This simulates that all dialog resolution methods lead to the same dialog
             return httpx.Response(200, json={"result": {"id": 12345, "chat_id": 12345}})
         return httpx.Response(404, json={"error": "UNKNOWN"})
 
@@ -272,3 +274,74 @@ def test_send_message_to_chat():
     _, data = im_calls[0]
     assert data["DIALOG_ID"] == "chat123"
     assert data["MESSAGE"] == "Привет!"
+
+
+# --- Test 7: _resolve_dialog_id uses openlines_user_code from conversation meta ---
+def test_resolve_dialog_id_uses_user_code_from_meta():
+    """When conversation.meta has openlines_user_code, it should be used for dialog resolution."""
+    from assistant_loskutov.db.models import Conversation
+    from assistant_loskutov.services.bitrix_publish_service import _resolve_dialog_id
+
+    mock = _make_mock()
+    # Conversation with numeric openline_chat_id but with openlines_user_code in meta
+    conv = Conversation(
+        openline_chat_id="6007426762",  # Numeric chat_id
+        lead_id="123",
+        meta={"openlines_user_code": "telegrambot|1|6007426762|11"},
+    )
+
+    # Should use USER_CODE from meta and return correct dialog_id
+    dialog_id = _resolve_dialog_id(conv.openline_chat_id, mock.service, conv)
+    assert dialog_id == "chat12345", f"Expected chat12345, got {dialog_id}"
+
+    # Verify imopenlines.dialog.get was called with USER_CODE
+    dialog_calls = [(url, data) for url, data in mock.seen if url.endswith("imopenlines.dialog.get.json")]
+    assert len(dialog_calls) == 1
+    _, data = dialog_calls[0]
+    assert data["USER_CODE"] == "telegrambot|1|6007426762|11"
+
+
+# --- Test 8: _resolve_dialog_id falls back to CHAT_ID when no user_code in meta ---
+def test_resolve_dialog_id_falls_back_to_chat_id():
+    """When no openlines_user_code in meta, should resolve via CHAT_ID."""
+    from assistant_loskutov.db.models import Conversation
+    from assistant_loskutov.services.bitrix_publish_service import _resolve_dialog_id
+
+    mock = _make_mock()
+    conv = Conversation(
+        openline_chat_id="6007426762",  # Numeric chat_id
+        lead_id="123",
+        meta={},  # No user_code
+    )
+
+    dialog_id = _resolve_dialog_id(conv.openline_chat_id, mock.service, conv)
+    assert dialog_id == "chat12345", f"Expected chat12345, got {dialog_id}"
+
+    # Verify imopenlines.dialog.get was called with CHAT_ID
+    dialog_calls = [(url, data) for url, data in mock.seen if url.endswith("imopenlines.dialog.get.json")]
+    assert len(dialog_calls) == 1
+    _, data = dialog_calls[0]
+    assert data["CHAT_ID"] == "6007426762"
+
+
+# --- Test 9: _resolve_dialog_id handles chatXXX format ---
+def test_resolve_dialog_id_chat_format():
+    """When openline_chat_id is already in 'chatXXX' format."""
+    from assistant_loskutov.db.models import Conversation
+    from assistant_loskutov.services.bitrix_publish_service import _resolve_dialog_id
+
+    mock = _make_mock()
+    conv = Conversation(
+        openline_chat_id="chat123",
+        lead_id="123",
+        meta={},
+    )
+
+    dialog_id = _resolve_dialog_id(conv.openline_chat_id, mock.service, conv)
+    assert dialog_id == "chat12345", f"Expected chat12345, got {dialog_id}"
+
+    # Verify imopenlines.dialog.get was called with DIALOG_ID
+    dialog_calls = [(url, data) for url, data in mock.seen if url.endswith("imopenlines.dialog.get.json")]
+    assert len(dialog_calls) == 1
+    _, data = dialog_calls[0]
+    assert data["DIALOG_ID"] == "chat123"
