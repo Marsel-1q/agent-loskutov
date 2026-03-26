@@ -12,3 +12,8 @@ htmlcov/
 dist/
 build/
 
+# IDE config
+.agents/
+.claude/
+.vscode/
+
