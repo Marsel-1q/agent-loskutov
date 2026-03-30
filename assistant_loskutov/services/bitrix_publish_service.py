@@ -50,17 +50,27 @@ def _resolve_dialog_id(
     """
     chat_id = openline_chat_id.strip()
 
+    logger.info(
+        "[DIALOG_RESOLVE] openline_chat_id=%s conversation.meta=%s",
+        chat_id,
+        conversation.meta if conversation else None,
+    )
+
     # First, try to get openlines_user_code from conversation meta (most reliable)
     if conversation is not None:
         meta = conversation.meta if isinstance(conversation.meta, dict) else {}
         user_code = meta.get("openlines_user_code")
         if isinstance(user_code, str) and user_code.strip():
             try:
+                logger.info("[DIALOG_RESOLVE] Trying USER_CODE=%s", user_code)
                 dialog_info = bitrix_service.get_openlines_dialog_raw({"USER_CODE": user_code.strip()})
+                logger.info("[DIALOG_RESOLVE] USER_CODE response: %s", dialog_info)
                 if dialog_info:
                     internal_id = dialog_info.get("id") or dialog_info.get("ID")
                     if internal_id:
-                        return f"chat{internal_id}"
+                        result = f"chat{internal_id}"
+                        logger.info("[DIALOG_RESOLVE] Resolved to %s via USER_CODE", result)
+                        return result
                     logger.warning(
                         "Cannot resolve dialog for USER_CODE=%s: no 'id' in response",
                         user_code,
@@ -83,13 +93,17 @@ def _resolve_dialog_id(
             # Unknown format — try as DIALOG_ID
             dialog_params = {"DIALOG_ID": chat_id}
 
+        logger.info("[DIALOG_RESOLVE] Fallback with params: %s", dialog_params)
         dialog_info = bitrix_service.get_openlines_dialog_raw(dialog_params)
+        logger.info("[DIALOG_RESOLVE] Fallback response: %s", dialog_info)
         if not dialog_info:
             logger.warning("Cannot resolve dialog for chat_id=%s: dialog.get returned None", chat_id)
             return None
         internal_id = dialog_info.get("id") or dialog_info.get("ID")
         if internal_id:
-            return f"chat{internal_id}"
+            result = f"chat{internal_id}"
+            logger.info("[DIALOG_RESOLVE] Resolved to %s via fallback", result)
+            return result
         logger.warning("Cannot resolve dialog for chat_id=%s: no 'id' in response", chat_id)
     except Exception as exc:  # noqa: BLE001
         logger.error("Failed to resolve dialog_id for chat_id=%s: %s", chat_id, exc)
