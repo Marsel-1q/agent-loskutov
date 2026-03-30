@@ -42,9 +42,10 @@ def _make_mock(*, assigned_by_id: str = "1") -> _BitrixMock:
         if url.endswith("crm.lead.update.json"):
             return httpx.Response(200, json={"result": True})
         if url.endswith("crm.lead.get.json"):
-            return httpx.Response(200, json={
-                "result": {"ID": "123", "TITLE": "Тест", "ASSIGNED_BY_ID": assigned_by_id}
-            })
+            result_data = {"ID": "123", "TITLE": "Тест"}
+            if assigned_by_id is not None:
+                result_data["ASSIGNED_BY_ID"] = assigned_by_id
+            return httpx.Response(200, json={"result": result_data})
         if url.endswith("im.message.add.json"):
             return httpx.Response(200, json={"result": 999})
         if url.endswith("imopenlines.dialog.get.json"):
@@ -168,6 +169,55 @@ def test_prod_mode_handoff_comment_only(db_sessionmaker, monkeypatch):
         get_settings.cache_clear()
 
 
+# --- Test 3a: Prod mode processes NEW lead (not assigned) ---
+def test_prod_mode_processes_new_lead(db_sessionmaker, monkeypatch):
+    """New lead with ASSIGNED_BY_ID=None should be processed (not skipped)."""
+    get_settings.cache_clear()
+    monkeypatch.setenv("AGENT_PROD_MODE", "true")
+    monkeypatch.setenv("BITRIX_BOT_USER_ID", "1")
+    monkeypatch.setenv("BITRIX_LEAD_FIELD_STATE", "UF_STATE")
+    monkeypatch.setenv("BITRIX_LEAD_FIELD_NEED_HUMAN", "UF_NEED_HUMAN")
+    monkeypatch.setenv("BITRIX_LEAD_FIELD_PRIORITY", "UF_PRIORITY")
+
+    mock = _make_mock(assigned_by_id=None)  # New lead, not assigned
+    _setup_overrides(db_sessionmaker, mock)
+
+    try:
+        from assistant_loskutov.services.bitrix_publish_service import publish_draft_to_bitrix
+        from assistant_loskutov.db.models import Conversation
+
+        settings = get_settings()
+        conv = Conversation(openline_chat_id="chat-1", lead_id="123", state="ASK_EXAM_TYPE")
+
+        result = publish_draft_to_bitrix(
+            bitrix_service=mock.service,
+            settings=settings,
+            conversation=conv,
+            draft_text="Какой экзамен вас интересует",
+            incoming_text="Здравствуйте",
+            handoff_reason=None,
+            previous_state="NEW",
+            crm_entity_type="lead",
+            crm_entity_id="123",
+        )
+
+        # Should NOT skip - this is a new unassigned lead
+        assert result.skipped_assigned_lead is False
+        assert result.bitrix_published is True  # Comment should be created
+        assert result.bitrix_message_sent is True  # Direct message should be sent in prod mode
+
+        # im.message.add should be called
+        im_calls = [url for url, _ in mock.seen if url.endswith("im.message.add.json")]
+        assert len(im_calls) == 1
+
+        # Comment should also be created
+        comment_calls = [url for url, _ in mock.seen if url.endswith("crm.timeline.comment.add.json")]
+        assert len(comment_calls) == 1
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()
+
+
 # --- Test 3: Prod mode skips lead assigned to manager ---
 def test_prod_mode_skips_assigned_lead(db_sessionmaker, monkeypatch):
     get_settings.cache_clear()
@@ -260,6 +310,27 @@ def test_is_lead_assigned_to_manager():
     # No bot_user_id specified — any assignment counts
     mock3 = _make_mock(assigned_by_id="1")
     assert mock3.service.is_lead_assigned_to_manager("123") is True
+
+
+def test_is_lead_assigned_to_manager_new_lead_no_assignment():
+    """New lead with no ASSIGNED_BY_ID (None/null) should NOT be considered assigned."""
+    mock = _make_mock(assigned_by_id=None)  # New lead, not assigned yet
+    service = mock.service
+
+    # New lead with ASSIGNED_BY_ID=None should return False (not assigned)
+    assert service.is_lead_assigned_to_manager("123", bot_user_id="1") is False
+
+    # Also test with empty string
+    mock2 = _make_mock(assigned_by_id="")
+    assert mock2.service.is_lead_assigned_to_manager("123", bot_user_id="1") is False
+
+    # Also test with "0"
+    mock3 = _make_mock(assigned_by_id="0")
+    assert mock3.service.is_lead_assigned_to_manager("123", bot_user_id="1") is False
+
+    # Also test with numeric 0
+    mock4 = _make_mock(assigned_by_id=0)
+    assert mock4.service.is_lead_assigned_to_manager("123", bot_user_id="1") is False
 
 
 # --- Test 6: BitrixService.send_message_to_chat ---

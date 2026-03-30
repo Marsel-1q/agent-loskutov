@@ -153,10 +153,14 @@ class BitrixService:
         lead = self.get_lead(lead_id)
         if not lead:
             return False
-        assigned = str(lead.get("ASSIGNED_BY_ID", "") or "").strip()
+        assigned_raw = lead.get("ASSIGNED_BY_ID")
+        # Handle None, null, empty string, "0", and numeric 0
+        if assigned_raw is None or assigned_raw == "":
+            return False
+        assigned = str(assigned_raw).strip()
         if not assigned or assigned == "0":
             return False
-        if bot_user_id and assigned == bot_user_id:
+        if bot_user_id and assigned == str(bot_user_id):
             return False
         return True
 
