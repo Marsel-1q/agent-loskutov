@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class BitrixService:
@@ -27,6 +30,8 @@ class BitrixService:
 
     def call(self, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         url = self._method_url(method)
+        # Log request (including auth token for debugging)
+        logger.info("[BITRIX_REQUEST] method=%s url=%s payload=%s", method, url, payload)
         if self._client is None:
             with httpx.Client(timeout=self.timeout_seconds) as client:
                 response = client.post(url, data=payload or {})
@@ -36,6 +41,9 @@ class BitrixService:
             response = self._client.post(url, data=payload or {}, timeout=self.timeout_seconds)
             response.raise_for_status()
             data = response.json()
+
+        # Log full response for debugging
+        logger.info("[BITRIX_RESPONSE] method=%s status=%s response=%s", method, response.status_code, data)
 
         if isinstance(data, dict) and data.get("error"):
             raise RuntimeError(f"Bitrix error: {data.get('error_description') or data.get('error')}")
