@@ -1,67 +1,70 @@
 # AI Agent Loskutov
 
-AI-ассистент для репетитора, интегрированный с Bitrix24 Open Lines. Автоматически обрабатывает входящие сообщения от клиентов (WhatsApp, Telegram и др.), ведёт диалог по воронке продаж и помогает записать на пробный урок.
+[![CI](https://github.com/Marsel-1q/agent-loskutov/actions/workflows/ci.yml/badge.svg)](https://github.com/Marsel-1q/agent-loskutov/actions/workflows/ci.yml)
+[![Python 3.13+](https://img.shields.io/badge/python-3.13+-blue.svg)](https://www.python.org/downloads/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi)](https://fastapi.tiangolo.com/)
+[![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg)](#license)
 
-## Что делает
+An AI-powered sales assistant for a tutoring business. Integrates with Bitrix24 CRM to handle incoming messages from WhatsApp, Telegram, and other channels — conducts a sales funnel conversation, extracts client facts, and books trial lessons automatically.
 
-- **Принимает сообщения** из Bitrix24 Open Lines (WhatsApp, Telegram, VK и пр.)
-- **Ведёт воронку продаж**: выясняет экзамен, предмет, роль (ученик/родитель), предлагает пробный урок
-- **Использует базу знаний** из Google Sheets (цены, расписание, FAQ, шаблоны)
-- **Генерирует ответы** через LLM (OpenAI GPT-4o / Claude) с валидацией и fallback на детерминистические шаблоны
-- **Агрегирует серии сообщений** (debounce) — клиент пишет 5 коротких сообщений, агент отвечает одним связным ответом
-- **Обновляет CRM**: заполняет UF-поля лида (состояние, экзамен, предмет, приоритет), двигает стадию лида
-- **Передаёт менеджеру** (handoff) при необходимости — оставляет комментарий в таймлайне без прямого сообщения клиенту
-- **Не берёт чужих лидов**: если лид уже взят менеджером — агент его не трогает
+## Features
 
-## Режимы работы
+- **Multi-channel messaging** — receives messages via Bitrix24 Open Lines (WhatsApp, Telegram, VK)
+- **Sales funnel FSM** — guides conversation through states: greeting → exam type → subject → role detection → trial lesson offer → handoff
+- **Knowledge base from Google Sheets** — prices, schedule, FAQ, message templates, social links
+- **LLM-powered responses** — OpenAI GPT-4o with deterministic fallback templates
+- **Message aggregation (debounce)** — batches rapid client messages into a single coherent reply
+- **CRM automation** — fills custom lead fields (state, exam type, subject, role, priority), advances lead stage
+- **Manager handoff** — seamlessly transfers to a human manager when needed, leaving timeline comments
+- **Lead ownership protection** — never touches leads already claimed by a manager
+- **Dual mode** — test mode (timeline comments only) and production mode (direct client messages)
 
-| Режим | `AGENT_PROD_MODE` | Поведение |
-|-------|:-:|-----------|
-| **Тест** | `false` | Только timeline-комментарии (менеджер видит, клиент — нет) |
-| **Прод** | `true` | Прямые сообщения клиенту + timeline-комментарий для менеджера |
-
-В прод-режиме при handoff агент оставляет только комментарий (не пишет клиенту).
-
-## Архитектура
+## Architecture
 
 ```
 assistant_loskutov/
-├── api/              # FastAPI routes, schemas, webhook-обработчик
-├── bitrix/           # Bitrix24 REST API клиент (CRM, Open Lines, IM)
-├── core/             # Настройки (pydantic-settings), DI
-├── db/               # SQLAlchemy модели, сессия, Alembic миграции
-├── dialog/           # FSM-оркестратор, handoff-детектор, приоритизация
-├── kb/               # Google Sheets KB (цены, расписание, FAQ)
-├── llm/              # OpenAI/Claude сервис, prompt-шаблоны
-├── services/         # Бизнес-логика: publish, history sync, reply generation
+├── api/              # FastAPI routes, schemas, webhook handler
+├── bitrix/           # Bitrix24 REST API client (CRM, Open Lines, IM)
+├── core/             # Settings (pydantic-settings), dependency injection
+├── db/               # SQLAlchemy models, sessions, Alembic migrations
+├── dialog/           # FSM orchestrator, handoff detector, prioritization
+├── kb/               # Google Sheets knowledge base (prices, schedule, FAQ)
+├── llm/              # OpenAI service, prompt templates
+├── services/         # Business logic: publish, history sync, reply generation
 └── workers/          # Background worker (debounce reply jobs)
 ```
 
-### Поток данных
+### Data Flow
 
 ```
-Bitrix24 Open Lines → webhook POST /bitrix/events
-  → парсинг события, синхронизация истории чата
-  → FSM-оркестратор (определение состояния, draft-ответ)
-  → LLM rewrite (опционально)
-  → publish в Bitrix (комментарий / сообщение)
-  → обновление CRM-полей лида
+Bitrix24 Open Lines
+  → Webhook POST /bitrix/events
+  → Event parsing + chat history sync
+  → FSM orchestrator (state determination, draft reply)
+  → LLM rewrite (optional)
+  → Publish to Bitrix (comment / direct message)
+  → Update CRM lead fields
 ```
 
-При `REPLY_DEBOUNCE_ENABLED=true` webhook только сохраняет сообщение и ставит задачу в очередь. Background worker агрегирует серию сообщений и отвечает одним ответом.
+When `REPLY_DEBOUNCE_ENABLED=true`, the webhook only saves the message and queues a job. A background worker aggregates the message series and replies with a single response.
 
-## Стек
+## Tech Stack
 
-- **Python 3.13+**, FastAPI, Uvicorn
-- **SQLAlchemy 2** + Alembic (PostgreSQL)
-- **httpx** — HTTP-клиент для Bitrix24, OpenAI, Google Sheets
-- **pydantic-settings** — конфигурация через `.env`
-- **Langfuse** — observability (опционально)
-- **Docker** — деплой (docker-compose)
+| Layer | Technology |
+|-------|-----------|
+| **Framework** | FastAPI, Uvicorn |
+| **Database** | PostgreSQL, SQLAlchemy 2, Alembic |
+| **HTTP** | httpx |
+| **LLM** | OpenAI GPT-4o |
+| **Knowledge Base** | Google Sheets API |
+| **Config** | pydantic-settings |
+| **Observability** | Langfuse (optional) |
+| **Deployment** | Docker, docker-compose |
+| **CI/CD** | GitHub Actions |
 
-## Быстрый старт
+## Quick Start
 
-### 1. Зависимости
+### 1. Install dependencies
 
 ```bash
 python3 -m venv .venv
@@ -69,63 +72,66 @@ source .venv/bin/activate
 pip install -r requirements-dev.txt
 ```
 
-### 2. PostgreSQL
+### 2. Start PostgreSQL
 
 ```bash
 docker compose up -d db
 ```
 
-### 3. Конфигурация
+### 3. Configure
 
 ```bash
 cp .env.example .env
-# Заполни DATABASE_URL, BITRIX_WEBHOOK_URL, OPENAI_API_KEY, KB_SPREADSHEET_ID
+# Fill in DATABASE_URL, BITRIX_WEBHOOK_URL, OPENAI_API_KEY, KB_SPREADSHEET_ID
 ```
 
-### 4. Миграции
+### 4. Run migrations
 
 ```bash
 alembic upgrade head
 ```
 
-### 5. Запуск API
+### 5. Start the API server
 
 ```bash
 uvicorn assistant_loskutov.main:app --reload --port 8000
 ```
 
-### 6. Запуск worker (обязательно при `REPLY_DEBOUNCE_ENABLED=true`)
+### 6. Start the background worker (required when `REPLY_DEBOUNCE_ENABLED=true`)
 
 ```bash
 python -m assistant_loskutov.workers.reply_job_worker
 ```
 
-### 7. Проверка
+### 7. Verify
 
 ```bash
 curl http://127.0.0.1:8000/health
 ```
 
-## Docker (прод)
+## Docker (Production)
 
-Проект деплоится через `docker/docker-compose.yml` — два контейнера:
-- `ai-agent-loskutov` — API (порт 8005)
-- `ai-agent-loskutov-worker` — background worker
+Two services deployed via `docker/docker-compose.yml`:
+
+| Service | Description |
+|---------|-------------|
+| `ai-agent-loskutov` | API server (port 8005) |
+| `ai-agent-loskutov-worker` | Background debounce worker |
 
 ```bash
 cd docker
 docker compose up -d
 ```
 
-## Тесты
+## Tests
 
 ```bash
 pytest
 ```
 
-Тесты используют SQLite in-memory (без Docker/Postgres).
+Tests use SQLite in-memory — no Docker or Postgres required.
 
-## Тестовый запрос
+## Test Request
 
 ```bash
 curl -X POST http://127.0.0.1:8000/bitrix/events \
@@ -133,69 +139,26 @@ curl -X POST http://127.0.0.1:8000/bitrix/events \
   -d '{
     "openline_chat_id": "chat-1",
     "external_message_id": "msg-1",
-    "text": "Здравствуйте! Сколько стоит занятие?",
+    "text": "Hello! How much does a session cost?",
     "source": "whatsapp",
     "lead_id": "123"
   }'
 ```
 
-## Переменные окружения
+## Environment Variables
 
-Полный список — см. `.env.example`. Основные:
+See `.env.example` for the full list. Key variables:
 
-### Общие
-| Переменная | Описание | Default |
-|------------|----------|---------|
+| Variable | Description | Default |
+|----------|-------------|---------|
 | `DATABASE_URL` | PostgreSQL connection string | — |
-| `AGENT_PROD_MODE` | `true` = прямые сообщения клиенту, `false` = только комментарии | `false` |
+| `AGENT_PROD_MODE` | `true` = direct messages, `false` = comments only | `false` |
+| `BITRIX_WEBHOOK_URL` | Bitrix24 incoming webhook URL | — |
+| `OPENAI_API_KEY` | OpenAI API key | — |
+| `KB_SPREADSHEET_ID` | Google Sheets ID or URL | — |
+| `REPLY_DEBOUNCE_ENABLED` | Enable async debounce mode | `false` |
+| `LANGFUSE_ENABLED` | Enable Langfuse observability | `false` |
 
-### Bitrix24
-| Переменная | Описание | Default |
-|------------|----------|---------|
-| `BITRIX_WEBHOOK_URL` | URL входящего вебхука Bitrix24 | — |
-| `BITRIX_BOT_USER_ID` | ID webhook-пользователя (для проверки владельца лида) | `1` |
-| `BITRIX_TIMEOUT_SECONDS` | Таймаут Bitrix API (сек) | `30` |
-| `BITRIX_DRAFT_COMMENT_HIDDEN` | Скрытый комментарий | `true` |
-| `BITRIX_LEAD_STAGE_UPDATES_ENABLED` | Двигать стадию лида | `true` |
-| `BITRIX_LEAD_FIELD_*` | UF-поля лида (STATE, EXAM_TYPE, SUBJECT, ROLE, NEED_HUMAN, PRIORITY) | — |
-| `ALERTS_WEBHOOK_URL` | URL для POST-алертов при ошибках worker | — |
+## License
 
-### Debounce / Worker
-| Переменная | Описание | Default |
-|------------|----------|---------|
-| `REPLY_DEBOUNCE_ENABLED` | Async debounce-режим | `false` |
-| `REPLY_DEBOUNCE_SECONDS` | Окно тишины до ответа (сек) | `120` |
-| `REPLY_EARLY_FLUSH_SECONDS` | Ранний flush при наличии фактов | `120` |
-| `REPLY_MAX_WAIT_SECONDS` | Макс. окно агрегации | `120` |
-| `REPLY_WORKER_POLL_SECONDS` | Интервал опроса очереди | `1.0` |
-| `REPLY_WORKER_MAX_ATTEMPTS` | Макс. попыток обработки | `5` |
-| `REPLY_RETRY_SCHEDULE_SECONDS` | Backoff (через запятую) | `10,30,120,300,600` |
-
-### LLM
-| Переменная | Описание | Default |
-|------------|----------|---------|
-| `OPENAI_API_KEY` | Ключ OpenAI | — |
-| `OPENAI_MODEL` | Модель | `chatgpt-4o-latest` |
-| `OPENAI_BASE_URL` | Base URL API | `https://api.openai.com/v1` |
-| `LLM_REWRITE_FUNNEL_ENABLED` | LLM переформулировка в funnel-стейтах | `false` |
-| `LLM_FACTS_ASSIST_ENABLED` | LLM-помощник извлечения фактов | `false` |
-| `LLM_FACTS_ASSIST_MODE` | `shadow` (только лог) / `enforce` (применяет) | `shadow` |
-
-### База знаний
-| Переменная | Описание | Default |
-|------------|----------|---------|
-| `KB_SPREADSHEET_ID` | ID или URL Google Sheets (публичная таблица) | — |
-
-Ожидаемые листы: `Цены`, `Расписание`, `Шаблоны сообщений`, `faq`, `Ссылки на ВК`.
-
-### Observability
-| Переменная | Описание | Default |
-|------------|----------|---------|
-| `LANGFUSE_ENABLED` | Включить Langfuse | `false` |
-| `LANGFUSE_SECRET_KEY` | Secret key | — |
-| `LANGFUSE_PUBLIC_KEY` | Public key | — |
-| `LANGFUSE_BASE_URL` | URL Langfuse | `https://cloud.langfuse.com` |
-
-## Лицензия
-
-Проприетарный. Все права защищены.
+Proprietary. All rights reserved.
